@@ -15,8 +15,8 @@ available (syscall-level observation); everything else degrades cleanly.
 ### From the tarball
 
 ```sh
-wget https://github.com/0hex01/script-tester_plugin/raw/master/9lab-1.3.tar.gz
-tar -xzf 9lab-1.3.tar.gz
+wget https://raw.githubusercontent.com/0hex01/terminal9-9lab-plugin/master/9lab-1.5.tar.gz
+tar -xzf 9lab-1.5.tar.gz
 cd 9lab-1.5
 ```
 
@@ -44,8 +44,8 @@ cleanup manifest.
 ### From source
 
 ```sh
-git clone https://github.com/0hex01/script-tester_plugin
-cd script-tester_plugin
+git clone https://github.com/0hex01/terminal9-9lab-plugin
+cd terminal9-9lab-plugin
 make            # builds 9lab-report.so (GTK report window)
 make install    # copies the bundle into ~/.config/terminal9/plugins
 ```
