@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.5.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.6.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -34,14 +34,14 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.5'
+VERSION = '1.6'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
 RUNS = DATA / 'runs'
 PLUGINS = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config') / 'terminal9' / 'plugins'
 SO_NAME = '9lab-report.so'
-PLUGIN_ID = '9lab-1.5'
+PLUGIN_ID = '9lab-1.6'
 RUN_TIMEOUT = 20
 BWRAP = '/usr/bin/bwrap'
 
@@ -629,6 +629,14 @@ REPORTS
   9full <file> [baseline] [--purpose TEXT] [--sha256 HEX]
   9test <file>                     also available as 9testall
   Programs, AppImages, Debian packages and other files receive static inspection.
+
+EXAMPLES
+  9scan ~/Downloads/installer.sh     audit a downloaded installer before running it
+  9report tool.sh --html out.html    save the report for a team review
+  9full updater.sh --purpose "auto-updates /etc config"   record the intended use
+  9full tool-1.3.sh tool-1.2.sh      compare against last release's baseline
+  9ghost sketchy.sh                  run it once in a disposable namespace
+  9race build.sh                     catch the race that only fails under load
 
 Dynamic commands run the script in a throwaway namespace: no host home,
 no network, read-only system. High-risk scripts: run them inside 9vm or
@@ -3143,7 +3151,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.5\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.6\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3271,6 +3279,9 @@ def main(argv):
         raise RuntimeError('Run 9Lab as your desktop user.')
     if not argv or argv[0] in ('-h', '--help', 'help'):
         usage()
+        return 0
+    if argv[0] in ('-V', '--version'):
+        print('9Lab 1.6')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:

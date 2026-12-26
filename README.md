@@ -15,9 +15,9 @@ available (syscall-level observation); everything else degrades cleanly.
 ### From the tarball
 
 ```sh
-wget https://raw.githubusercontent.com/0hex01/terminal9-9lab-plugin/master/9lab-1.5.tar.gz
-tar -xzf 9lab-1.5.tar.gz
-cd 9lab-1.5
+wget https://raw.githubusercontent.com/0hex01/terminal9-9lab-plugin/master/9lab-1.6.tar.gz
+tar -xzf 9lab-1.6.tar.gz
+cd 9lab-1.6
 ```
 
 Then either let Terminal9 do it — inside any Terminal9 pane:
