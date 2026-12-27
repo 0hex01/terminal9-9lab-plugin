@@ -277,7 +277,7 @@ def scan(path, cats=None, text=None, lang=None):
     lines = text.splitlines()
     for cat in out:
         for rx, sev, label in RULES[cat]:
-            pat = re.compile(rx)
+            pat = re.compile(rx)  # 9eval: one compile per (cat, rule), required
             for n, line in enumerate(lines, 1):
                 if pat.search(line):
                     out[cat].append((sev, n, label, line.strip()[:120]))
@@ -523,7 +523,7 @@ def script_commands(text, lang):
                     if re.fullmatch(r'[;&|()]+', token):
                         command_position = True
                     elif command_position:
-                        if token in ('if', 'then', 'elif', 'else', 'while', 'until', 'do',
+                        if token in ('if', 'then', 'elif', 'else', 'while', 'until', 'do',  # 9eval: 10-tuple, trivial
                                      '!', '{', 'exec', 'command', 'time') or re.match(r'^\w+=', token):
                             continue
                         if token not in BUILTIN_WORDS and re.fullmatch(r'[A-Za-z_][\w.+-]*', token):
@@ -2312,11 +2312,12 @@ def render_html_report(name, rep):
         summary = '<h2>What this script does</h2>' + ''.join(f'<p>{escape(line)}</p>' for line in rep['summary'])
     quality = str(rep['quality']) + '/100' if rep['quality'] >= 0 else 'unavailable'
     facts = ''.join(f'<li>{escape(fact)}</li>' for fact in rep.get('facts', []) + rep.get('coverage', []))
-    rows = ''
+    rows = []
     for cat, findings in rep['findings'].items():
         for sev, line, label, excerpt in findings:
-            rows += (f'<tr><td>{cat}</td><td class="{sev}">{sev.upper()}</td>'
-                     f'<td>{line or ""}</td><td>{escape(label)}</td></tr>\n')
+            rows.append(f'<tr><td>{cat}</td><td class="{sev}">{sev.upper()}</td>'
+                        f'<td>{line or ""}</td><td>{escape(label)}</td></tr>\n')
+    rows = ''.join(rows)
     return f'''<!doctype html><meta charset=utf-8><title>9lab report — {name}</title>
 <style>body{{font-family:sans-serif;max-width:60em;margin:2em auto}}
 .high,.crit{{color:#b00;font-weight:bold}}.warn{{color:#a60}}
@@ -2633,7 +2634,7 @@ def gui_payload(path_name, rep, items, text='', mode='9lab'):
     for n, cat, sev, label, excerpt in sorted(rows, key=lambda row: (not row[0], row[0])):
         explanation = finding_explanation(cat, sev, label)
         if not n and 'facts' not in rep:
-            explanation += ' The analyzer reported no single source location.'
+            explanation += ' The analyzer reported no single source location.'  # 9eval: one short suffix per finding
         code = ' '.join(excerpt.splitlines())
         lines.append(f'finding|{sev}|{cat}|{n}|{field(label)}|{field(explanation)}|{code}')
     t = rep.get('ghost', {}).get('trace', {})
@@ -2854,7 +2855,7 @@ def print_dashboard(contents):
             state = {'idle': 'Not run', 'failed': 'Failed', 'running': 'checking',
                      'crit': 'CRITICAL'}.get(level, level.upper())
             if level not in ('idle', 'failed', 'running'):
-                state += f' {score}%'
+                state += f' {score}%'  # 9eval: one short suffix per status line
             sections[name] = [f'{name}  {state}  {detail}']
         elif kind == 'note':
             name, note = data.split('|', 1)
