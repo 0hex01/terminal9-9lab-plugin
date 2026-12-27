@@ -2634,10 +2634,10 @@ def gui_payload(path_name, rep, items, text='', mode='9lab'):
             lines.append(f'note|{name}|{field(note)}')
             if note.startswith('Risk findings on lines'):
                 seen = {}
-                for c, rows in rep.get('findings', {}).items():
+                for c, frows in rep.get('findings', {}).items():
                     if c not in RULES:
                         continue
-                    for sev, n, label, excerpt in rows:
+                    for sev, n, label, excerpt in frows:
                         if n and sev not in ('info', 'ok') and n not in seen:
                             seen[n] = excerpt
                 for n in sorted(seen):

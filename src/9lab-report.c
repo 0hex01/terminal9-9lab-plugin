@@ -152,7 +152,18 @@ static GtkWidget *threat_row(const char *sev, const char *monitor, const char *l
     gtk_widget_set_halign(title, GTK_ALIGN_START);
     gtk_box_pack_start(GTK_BOX(box), title, FALSE, FALSE, 0);
     finding_text(box, label, FALSE);
-    finding_text(box, excerpt, TRUE);
+    if (excerpt && *excerpt) {
+        g_autofree char *esc = g_markup_escape_text(excerpt, -1);
+        g_autofree char *markup = g_strdup_printf(
+            "<span font_family='monospace' foreground='%s'>%s</span>",
+            level_color(sev), esc);
+        GtkWidget *l = gtk_label_new(NULL);
+        gtk_label_set_markup(GTK_LABEL(l), markup);
+        gtk_label_set_selectable(GTK_LABEL(l), TRUE);
+        gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+    }
     finding_text(box, why, FALSE);
     return box;
 }
@@ -588,7 +599,7 @@ terminal9_native_plugin_init_v1(const Terminal9NativeHostV1 *host)
 {
     static const Terminal9NativePluginV1 plugin = {
         TERMINAL9_NATIVE_PLUGIN_ABI_VERSION, sizeof(Terminal9NativePluginV1),
-        "9lab-1.6", "9lab Script Laboratory 1.6", report_window, NULL
+        "9lab-1.6", "9lab Script Laboratory 1.7.1", report_window, NULL
     };
     if (!host || host->abi_version != TERMINAL9_NATIVE_PLUGIN_ABI_VERSION)
         return NULL;
