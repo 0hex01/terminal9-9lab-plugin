@@ -11,6 +11,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <string.h>
+#include <fcntl.h>
+#include <glib/gstdio.h>
 
 static const char *level_color(const char *level)
 {
@@ -439,6 +441,15 @@ static void stop_blink(GtkWidget *widget, gpointer data)
     g_source_remove(GPOINTER_TO_UINT(data));
 }
 
+static void selectify(GtkWidget *w, gpointer unused)
+{
+    (void)unused;
+    if (GTK_IS_LABEL(w))
+        gtk_label_set_selectable(GTK_LABEL(w), TRUE);
+    else if (GTK_IS_CONTAINER(w))
+        gtk_container_foreach(GTK_CONTAINER(w), selectify, NULL);
+}
+
 static void show_report(GtkWidget *container, char *text)
 {
     const gboolean running = strstr(text, "\nrunning=1\n") != NULL;
@@ -464,6 +475,7 @@ static void show_report(GtkWidget *container, char *text)
         }
     }
     gtk_box_pack_start(GTK_BOX(container), report_body(text), TRUE, TRUE, 0);
+    selectify(container, NULL);
     gtk_widget_show_all(container);
 }
 
@@ -505,41 +517,68 @@ static GdkWindow *parent_terminal(GtkWidget *window)
     return parent;
 }
 
+/* Each dashboard is its own process, so a shared slot file marks its place
+ * in the cascade. Lowest free N wins; the file is removed on destroy. */
+static int cascade_slot_claim(char *path_out, size_t path_len)
+{
+    g_autofree char *dir = g_build_filename(
+        g_get_user_data_dir(), "terminal9", "9lab", "win-slots", NULL);
+    g_mkdir_with_parents(dir, 0700);
+    for (int i = 0; i < 40; i++) {
+        g_snprintf(path_out, path_len, "%s/%d", dir, i);
+        int fd = open(path_out, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0) { close(fd); return i; }
+    }
+    return -1;
+}
+
+static void cascade_slot_release(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    g_remove((const char *)data);
+}
+
+static void slot_path_free(gpointer data, GClosure *closure)
+{
+    (void)closure;
+    g_free(data);
+}
+
 static gboolean tile_windows(gpointer data)
 {
     GtkWidget *window = data;
     if (!gtk_widget_get_mapped(window)) return G_SOURCE_REMOVE;
-    g_autoptr(GdkWindow) parent = parent_terminal(window);
-    if (!parent) return G_SOURCE_REMOVE;
+    GdkWindow *frame = gtk_widget_get_window(window);
     GdkDisplay *display = gtk_widget_get_display(window);
-    GdkMonitor *monitor = gdk_display_get_monitor_at_window(display, parent);
+    GdkMonitor *monitor = frame ? gdk_display_get_monitor_at_window(display, frame)
+                                : gdk_display_get_primary_monitor(display);
     if (!monitor) return G_SOURCE_REMOVE;
     GdkRectangle area;
     gdk_monitor_get_workarea(monitor, &area);
-    int width = area.width / 2;
-    gdk_window_move_resize(parent, area.x, area.y, width - 8, area.height);
-    gtk_window_move(GTK_WINDOW(window), area.x + width + 8, area.y);
-    // GTK sizes exclude client-side decorations. Reserve the title bar and shadows.
-    int content_width, content_height;
-    gtk_window_get_size(GTK_WINDOW(window), &content_width, &content_height);
-    GdkWindow *frame = gtk_widget_get_window(window);
-    int extra_width = gdk_window_get_width(frame) - content_width;
-    int extra_height = gdk_window_get_height(frame) - content_height;
-    gtk_window_resize(GTK_WINDOW(window), area.width - width - 8 - extra_width, area.height - extra_height);
+    // Classic cascade: each new dashboard lands a titlebar-height lower and
+    // slightly right of the previous one, starting near the top-left.
+    int slot = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "cascade-slot"));
+    int off = (slot % 12) * 32;
+    gtk_window_move(GTK_WINDOW(window), area.x + 32 + off, area.y + 32 + off);
     return G_SOURCE_REMOVE;
 }
 
 static gboolean prepare_layout(gpointer data)
 {
     GtkWidget *window = data;
-    if (!gtk_widget_get_mapped(window)) return G_SOURCE_REMOVE;
+    if (!gtk_widget_get_mapped(window)) {
+        int tries = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "layout-tries"));
+        if (tries >= 10) return G_SOURCE_REMOVE;
+        g_object_set_data(G_OBJECT(window), "layout-tries", GINT_TO_POINTER(tries + 1));
+        return G_SOURCE_CONTINUE;
+    }
     g_autoptr(GdkWindow) parent = parent_terminal(window);
     if (parent) {
         gdk_window_unfullscreen(parent);
         gdk_window_unmaximize(parent);
-        // Allow the window manager to restore the original geometry first.
-        g_timeout_add_full(G_PRIORITY_DEFAULT, 250, tile_windows, g_object_ref(window), g_object_unref);
     }
+    // Allow the window manager to place the window before cascading it.
+    g_timeout_add_full(G_PRIORITY_DEFAULT, 250, tile_windows, g_object_ref(window), g_object_unref);
     return G_SOURCE_REMOVE;
 }
 #endif
@@ -569,6 +608,16 @@ static GtkWidget *report_window(const Terminal9NativeHostV1 *host, GtkWidget *wi
     t9_setup_window_controls(window, NULL, NULL, NULL);
     host->set_window_title(window, "9lab — Terminal9 File and Script Laboratory");
     gtk_window_set_default_size(GTK_WINDOW(window), 940, 720);
+
+    {
+        g_autofree char *slot_path = g_malloc(256);
+        int slot = cascade_slot_claim(slot_path, 256);
+        if (slot >= 0) {
+            g_object_set_data(G_OBJECT(window), "cascade-slot", GINT_TO_POINTER(slot));
+            g_signal_connect_data(window, "destroy", G_CALLBACK(cascade_slot_release),
+                                  g_steal_pointer(&slot_path), slot_path_free, 0);
+        }
+    }
 
     GtkWidget *container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     if (strstr(text, "\nrunning=1\n")) {
