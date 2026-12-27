@@ -228,26 +228,18 @@ static void append_detail(GtkWidget *section, char *detail)
 
 static void code_buf_free(GString *b) { g_string_free(b, TRUE); }
 
-/* All section text lives in one label so drag-selection spans entries,
- * notes and code lines freely instead of stopping per widget. */
-static void section_text(GtkWidget *section, const char *markup)
+/* All findings text accumulates per monitor, then renders into ONE label at
+ * the end — drag-selection spans entries, notes, code lines and monitors
+ * instead of stopping at a widget boundary. */
+static GString *mon_buf(GHashTable *secbuf, GPtrArray *order, const char *name)
 {
-    GString *buf = g_object_get_data(G_OBJECT(section), "stext");
-    GtkWidget *l = g_object_get_data(G_OBJECT(section), "stext-label");
-    if (!buf) {
-        buf = g_string_new(NULL);
-        l = gtk_label_new(NULL);
-        gtk_label_set_selectable(GTK_LABEL(l), TRUE);
-        gtk_label_set_xalign(GTK_LABEL(l), 0);
-        gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
-        gtk_label_set_line_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
-        gtk_box_pack_start(GTK_BOX(section), l, FALSE, FALSE, 0);
-        g_object_set_data_full(G_OBJECT(section), "stext", buf,
-                               (GDestroyNotify)code_buf_free);
-        g_object_set_data(G_OBJECT(section), "stext-label", l);
+    GString *b = g_hash_table_lookup(secbuf, name);
+    if (!b) {
+        b = g_string_new(NULL);
+        g_hash_table_insert(secbuf, g_strdup(name), b);
+        g_ptr_array_add(order, g_strdup(name));
     }
-    g_string_append(buf, markup);
-    gtk_label_set_markup(GTK_LABEL(l), buf->str);
+    return b;
 }
 
 static GtkWidget *report_body(char *text)
@@ -274,6 +266,11 @@ static GtkWidget *report_body(char *text)
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(events), GTK_SELECTION_NONE);
     // The numbered command label is shared by the gauge and its detail rows.
     g_autoptr(GHashTable) sections = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autoptr(GHashTable) secbuf = g_hash_table_new_full(g_str_hash, g_str_equal,
+        g_free, (GDestroyNotify)code_buf_free);
+    g_autoptr(GPtrArray) sec_order = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GHashTable) heads = g_hash_table_new_full(g_str_hash, g_str_equal,
+        g_free, g_free);
     guint number = 0, count = 0;
     for (const char *p = text; count <= 100 && (p = strstr(p, "\nfinding|")); p += 9)
         count++;
@@ -323,24 +320,16 @@ static GtkWidget *report_body(char *text)
             g_autofree char *heading = g_strdup_printf("%02u. %s", ++number, name);
             gtk_flow_box_insert(GTK_FLOW_BOX(flow), monitor_card(heading, lv, det ? det : "", score), -1);
 
-            GtkWidget *section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
-            gtk_container_set_border_width(GTK_CONTAINER(section), 8);
             g_autofree char *summary = g_markup_printf_escaped(
-                "<b>%s</b>   <span foreground='%s'>%s</span>   %s\n",
+                "\n<b>%s</b>   <span foreground='%s'>%s</span>   %s\n",
                 heading, level_color(lv), level_text(lv), det ? det : "");
-            section_text(section, summary);
-            gtk_container_add(GTK_CONTAINER(findings), section);
-            g_object_set_data_full(G_OBJECT(section), "monitor", g_steal_pointer(&heading), g_free);
-            g_hash_table_insert(sections, name, section);
+            g_string_append(mon_buf(secbuf, sec_order, name), summary);
+            g_hash_table_insert(heads, g_strdup(name), g_strdup(heading));
         } else if (!strncmp(line, "note|", 5)) {
             g_auto(GStrv) fields = g_strsplit(line + 5, "|", 2);
             if (g_strv_length(fields) != 2) continue;
-            GtkWidget *section = g_hash_table_lookup(sections, fields[0]);
-            if (section && strlen(fields[1]) > 2048)
-                append_detail(section, g_strconcat(fields[1], "\n\n", NULL));
-            else if (section)
-                section_text(section, g_strconcat(
-                    g_markup_escape_text(fields[1], -1), "\n", NULL));
+            g_autofree char *esc = g_markup_escape_text(fields[1], -1);
+            g_string_append_printf(mon_buf(secbuf, sec_order, fields[0]), "%s\n", esc);
         } else if (!strncmp(line, "code|", 5)) {
             // Flagged source lines, shown in red directly under the
             // "Risk findings on lines ..." note in the same monitor section.
@@ -348,13 +337,10 @@ static GtkWidget *report_body(char *text)
             // whole block instead of a single line.
             g_auto(GStrv) fields = g_strsplit(line + 5, "|", 3);
             if (g_strv_length(fields) != 3) continue;
-            GtkWidget *section = g_hash_table_lookup(sections, fields[0]);
-            if (!section) continue;
             g_autofree char *esc = g_markup_escape_text(fields[2], -1);
-            g_autofree char *markup = g_strdup_printf(
+            g_string_append_printf(mon_buf(secbuf, sec_order, fields[0]),
                 "<span font_family='monospace' foreground='#b00'>%4s  %s</span>\n",
                 fields[1], esc);
-            section_text(section, markup);
         } else if (!strncmp(line, "finding|", 8)) {
             // Keep shell pipelines in the final field intact. Older reports
             // used a single field for the excerpt, without an explanation.
@@ -365,7 +351,8 @@ static GtkWidget *report_body(char *text)
             const char *category = !strcmp(fields[1], "malicious") ? "malware" : fields[1];
             g_autofree char *command = g_strconcat("9", category, NULL);
             GtkWidget *section = g_hash_table_lookup(sections, command);
-            const char *heading = section ? g_object_get_data(G_OBJECT(section), "monitor") : command;
+            const char *heading = g_hash_table_lookup(heads, command);
+            if (!heading) heading = command;
             if (compact && section) {
                 g_autofree char *location = atoi(fields[2]) > 0 ? g_strdup_printf("Line %s", fields[2])
                                                                : g_strdup("File-wide");
@@ -373,11 +360,11 @@ static GtkWidget *report_body(char *text)
                     location, level_text(fields[0]), fields[3], excerpt, *excerpt ? "\n" : "", why ? why : ""));
                 continue;
             }
-            if (section) {
+            if (section || g_hash_table_lookup(secbuf, command)) {
                 g_autofree char *location = atoi(fields[2]) > 0 ? g_strdup_printf("Line %s", fields[2])
                                                                : g_strdup("File-wide");
-                g_autofree char *entry = g_strdup_printf(
-                    "\n<b>%s</b>   %s   <span foreground='%s'><b>%s</b></span>\n%s\n%s%s%s\n",
+                g_string_append_printf(mon_buf(secbuf, sec_order, command),
+                    "\n<b>%s</b>   %s   <span foreground='%s'><b>%s</b></span>\n%s\n%s%s%s",
                     heading, location, level_color(fields[0]), level_text(fields[0]),
                     g_markup_escape_text(fields[3], -1),
                     *excerpt ? g_strdup_printf(
@@ -385,7 +372,6 @@ static GtkWidget *report_body(char *text)
                         level_color(fields[0]), g_markup_escape_text(excerpt, -1)) : "",
                     why ? g_markup_escape_text(why, -1) : "",
                     why ? "\n" : "");
-                section_text(section, entry);
             } else {
                 GtkWidget *row = threat_row(fields[0], heading, fields[2], fields[3], why, excerpt);
                 gtk_container_add(GTK_CONTAINER(findings), row);
@@ -400,6 +386,24 @@ static GtkWidget *report_body(char *text)
             gtk_container_add(GTK_CONTAINER(events), l);
             saw_events = TRUE;
         }
+    }
+
+    if (sec_order->len) {
+        g_autoptr(GString) all = g_string_new(NULL);
+        for (guint i = 0; i < sec_order->len; i++) {
+            GString *b = g_hash_table_lookup(secbuf, g_ptr_array_index(sec_order, i));
+            g_string_append(all, b->str);
+        }
+        GtkWidget *merged = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+        gtk_container_set_border_width(GTK_CONTAINER(merged), 8);
+        GtkWidget *l = gtk_label_new(NULL);
+        gtk_label_set_markup(GTK_LABEL(l), all->str);
+        gtk_label_set_selectable(GTK_LABEL(l), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+        gtk_label_set_line_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
+        gtk_box_pack_start(GTK_BOX(merged), l, FALSE, FALSE, 0);
+        gtk_list_box_insert(GTK_LIST_BOX(findings), merged, 0);
     }
 
     g_hash_table_foreach(sections, add_pages, NULL);
