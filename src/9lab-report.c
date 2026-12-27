@@ -153,20 +153,22 @@ static GtkWidget *threat_row(const char *sev, const char *monitor, const char *l
     gtk_label_set_markup(GTK_LABEL(title), head);
     gtk_widget_set_halign(title, GTK_ALIGN_START);
     gtk_box_pack_start(GTK_BOX(box), title, FALSE, FALSE, 0);
-    finding_text(box, label, FALSE);
-    if (excerpt && *excerpt) {
-        g_autofree char *esc = g_markup_escape_text(excerpt, -1);
-        g_autofree char *markup = g_strdup_printf(
-            "<span font_family='monospace' foreground='%s'>%s</span>",
-            level_color(sev), esc);
+    g_autoptr(GString) text = g_string_new(NULL);
+    if (label && *label)
+        g_string_append_printf(text, "%s\n", g_markup_escape_text(label, -1));
+    if (excerpt && *excerpt)
+        g_string_append_printf(text, "<span font_family='monospace' foreground='%s'>%s</span>\n",
+                               level_color(sev), g_markup_escape_text(excerpt, -1));
+    if (why && *why) g_string_append(text, g_markup_escape_text(why, -1));
+    if (text->len) {
         GtkWidget *l = gtk_label_new(NULL);
-        gtk_label_set_markup(GTK_LABEL(l), markup);
+        gtk_label_set_markup(GTK_LABEL(l), text->str);
         gtk_label_set_selectable(GTK_LABEL(l), TRUE);
         gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+        gtk_label_set_line_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
         gtk_label_set_xalign(GTK_LABEL(l), 0);
         gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
     }
-    finding_text(box, why, FALSE);
     return box;
 }
 
@@ -223,6 +225,8 @@ static void append_detail(GtkWidget *section, char *detail)
     }
     g_ptr_array_add(entries, detail);
 }
+
+static void code_buf_free(GString *b) { g_string_free(b, TRUE); }
 
 static GtkWidget *report_body(char *text)
 {
@@ -321,19 +325,30 @@ static GtkWidget *report_body(char *text)
         } else if (!strncmp(line, "code|", 5)) {
             // Flagged source lines, shown in red directly under the
             // "Risk findings on lines ..." note in the same monitor section.
+            // Consecutive rows join one label so drag-selection spans the
+            // whole block instead of a single line.
             g_auto(GStrv) fields = g_strsplit(line + 5, "|", 3);
             if (g_strv_length(fields) != 3) continue;
             GtkWidget *section = g_hash_table_lookup(sections, fields[0]);
             if (!section) continue;
+            GString *buf = g_object_get_data(G_OBJECT(section), "code-buf");
+            GtkWidget *l = g_object_get_data(G_OBJECT(section), "code-label");
+            if (!buf) {
+                buf = g_string_new(NULL);
+                l = gtk_label_new(NULL);
+                gtk_label_set_xalign(GTK_LABEL(l), 0);
+                gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+                gtk_box_pack_start(GTK_BOX(section), l, FALSE, FALSE, 0);
+                g_object_set_data_full(G_OBJECT(section), "code-buf", buf,
+                                       (GDestroyNotify)code_buf_free);
+                g_object_set_data(G_OBJECT(section), "code-label", l);
+            }
             g_autofree char *esc = g_markup_escape_text(fields[2], -1);
-            g_autofree char *markup = g_strdup_printf(
+            if (buf->len) g_string_append_c(buf, '\n');
+            g_string_append_printf(buf,
                 "<span font_family='monospace' foreground='#b00'>%4s  %s</span>",
                 fields[1], esc);
-            GtkWidget *l = gtk_label_new(NULL);
-            gtk_label_set_markup(GTK_LABEL(l), markup);
-            gtk_label_set_xalign(GTK_LABEL(l), 0);
-            gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
-            gtk_box_pack_start(GTK_BOX(section), l, FALSE, FALSE, 0);
+            gtk_label_set_markup(GTK_LABEL(l), buf->str);
         } else if (!strncmp(line, "finding|", 8)) {
             // Keep shell pipelines in the final field intact. Older reports
             // used a single field for the excerpt, without an explanation.
@@ -556,10 +571,19 @@ static gboolean tile_windows(gpointer data)
     GdkRectangle area;
     gdk_monitor_get_workarea(monitor, &area);
     // Classic cascade: each new dashboard lands a titlebar-height lower and
-    // slightly right of the previous one, starting near the top-left.
+    // slightly right of the previous one, starting near the top-left. When a
+    // cascade reaches the bottom edge, a new stack begins at the top again,
+    // shifted right so the previous stack's titlebars stay visible.
     int slot = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "cascade-slot"));
-    int off = (slot % 12) * 32;
-    gtk_window_move(GTK_WINDOW(window), area.x + 32 + off, area.y + 32 + off);
+    int height;
+    gtk_window_get_size(GTK_WINDOW(window), NULL, &height);
+    int step = 32;
+    int rows = (area.height - height - 2 * step) / step;
+    if (rows < 1) rows = 1;
+    int row = slot % rows, stack = slot / rows;
+    gtk_window_move(GTK_WINDOW(window),
+                    area.x + step + stack * step + row * step,
+                    area.y + step + row * step);
     return G_SOURCE_REMOVE;
 }
 
