@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.1.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7'
+VERSION = '1.7.1'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -2632,6 +2632,16 @@ def gui_payload(path_name, rep, items, text='', mode='9lab'):
             lines.append(f'note|{name}|{field(context)}')
         if note:
             lines.append(f'note|{name}|{field(note)}')
+            if note.startswith('Risk findings on lines'):
+                seen = {}
+                for c, rows in rep.get('findings', {}).items():
+                    if c not in RULES:
+                        continue
+                    for sev, n, label, excerpt in rows:
+                        if n and sev not in ('info', 'ok') and n not in seen:
+                            seen[n] = excerpt
+                for n in sorted(seen):
+                    lines.append(f'code|{name}|{n}|{field(seen[n])}')
         rows.extend((n, cat, sev, label, excerpt) for sev, n, label, excerpt in findings)
     for n, cat, sev, label, excerpt in sorted(rows, key=lambda row: (not row[0], row[0])):
         explanation = finding_explanation(cat, sev, label)
@@ -3154,7 +3164,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.1\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3306,7 +3316,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7')
+        print('9Lab 1.7.1')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
