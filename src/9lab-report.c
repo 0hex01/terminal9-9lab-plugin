@@ -228,6 +228,28 @@ static void append_detail(GtkWidget *section, char *detail)
 
 static void code_buf_free(GString *b) { g_string_free(b, TRUE); }
 
+/* All section text lives in one label so drag-selection spans entries,
+ * notes and code lines freely instead of stopping per widget. */
+static void section_text(GtkWidget *section, const char *markup)
+{
+    GString *buf = g_object_get_data(G_OBJECT(section), "stext");
+    GtkWidget *l = g_object_get_data(G_OBJECT(section), "stext-label");
+    if (!buf) {
+        buf = g_string_new(NULL);
+        l = gtk_label_new(NULL);
+        gtk_label_set_selectable(GTK_LABEL(l), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
+        gtk_label_set_line_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
+        gtk_box_pack_start(GTK_BOX(section), l, FALSE, FALSE, 0);
+        g_object_set_data_full(G_OBJECT(section), "stext", buf,
+                               (GDestroyNotify)code_buf_free);
+        g_object_set_data(G_OBJECT(section), "stext-label", l);
+    }
+    g_string_append(buf, markup);
+    gtk_label_set_markup(GTK_LABEL(l), buf->str);
+}
+
 static GtkWidget *report_body(char *text)
 {
     GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
@@ -304,13 +326,9 @@ static GtkWidget *report_body(char *text)
             GtkWidget *section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
             gtk_container_set_border_width(GTK_CONTAINER(section), 8);
             g_autofree char *summary = g_markup_printf_escaped(
-                "<b>%s</b>   <span foreground='%s'>%s</span>   %s",
+                "<b>%s</b>   <span foreground='%s'>%s</span>   %s\n",
                 heading, level_color(lv), level_text(lv), det ? det : "");
-            GtkWidget *label = gtk_label_new(NULL);
-            gtk_label_set_markup(GTK_LABEL(label), summary);
-            gtk_label_set_xalign(GTK_LABEL(label), 0);
-            gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
-            gtk_box_pack_start(GTK_BOX(section), label, FALSE, FALSE, 0);
+            section_text(section, summary);
             gtk_container_add(GTK_CONTAINER(findings), section);
             g_object_set_data_full(G_OBJECT(section), "monitor", g_steal_pointer(&heading), g_free);
             g_hash_table_insert(sections, name, section);
@@ -321,7 +339,8 @@ static GtkWidget *report_body(char *text)
             if (section && strlen(fields[1]) > 2048)
                 append_detail(section, g_strconcat(fields[1], "\n\n", NULL));
             else if (section)
-                finding_text(section, fields[1], FALSE);
+                section_text(section, g_strconcat(
+                    g_markup_escape_text(fields[1], -1), "\n", NULL));
         } else if (!strncmp(line, "code|", 5)) {
             // Flagged source lines, shown in red directly under the
             // "Risk findings on lines ..." note in the same monitor section.
@@ -331,24 +350,11 @@ static GtkWidget *report_body(char *text)
             if (g_strv_length(fields) != 3) continue;
             GtkWidget *section = g_hash_table_lookup(sections, fields[0]);
             if (!section) continue;
-            GString *buf = g_object_get_data(G_OBJECT(section), "code-buf");
-            GtkWidget *l = g_object_get_data(G_OBJECT(section), "code-label");
-            if (!buf) {
-                buf = g_string_new(NULL);
-                l = gtk_label_new(NULL);
-                gtk_label_set_xalign(GTK_LABEL(l), 0);
-                gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
-                gtk_box_pack_start(GTK_BOX(section), l, FALSE, FALSE, 0);
-                g_object_set_data_full(G_OBJECT(section), "code-buf", buf,
-                                       (GDestroyNotify)code_buf_free);
-                g_object_set_data(G_OBJECT(section), "code-label", l);
-            }
             g_autofree char *esc = g_markup_escape_text(fields[2], -1);
-            if (buf->len) g_string_append_c(buf, '\n');
-            g_string_append_printf(buf,
-                "<span font_family='monospace' foreground='#b00'>%4s  %s</span>",
+            g_autofree char *markup = g_strdup_printf(
+                "<span font_family='monospace' foreground='#b00'>%4s  %s</span>\n",
                 fields[1], esc);
-            gtk_label_set_markup(GTK_LABEL(l), buf->str);
+            section_text(section, markup);
         } else if (!strncmp(line, "finding|", 8)) {
             // Keep shell pipelines in the final field intact. Older reports
             // used a single field for the excerpt, without an explanation.
@@ -367,11 +373,23 @@ static GtkWidget *report_body(char *text)
                     location, level_text(fields[0]), fields[3], excerpt, *excerpt ? "\n" : "", why ? why : ""));
                 continue;
             }
-            GtkWidget *row = threat_row(fields[0], heading, fields[2], fields[3], why, excerpt);
-            if (section)
-                gtk_box_pack_start(GTK_BOX(section), row, FALSE, FALSE, 0);
-            else
+            if (section) {
+                g_autofree char *location = atoi(fields[2]) > 0 ? g_strdup_printf("Line %s", fields[2])
+                                                               : g_strdup("File-wide");
+                g_autofree char *entry = g_strdup_printf(
+                    "\n<b>%s</b>   %s   <span foreground='%s'><b>%s</b></span>\n%s\n%s%s%s\n",
+                    heading, location, level_color(fields[0]), level_text(fields[0]),
+                    g_markup_escape_text(fields[3], -1),
+                    *excerpt ? g_strdup_printf(
+                        "<span font_family='monospace' foreground='%s'>%s</span>\n",
+                        level_color(fields[0]), g_markup_escape_text(excerpt, -1)) : "",
+                    why ? g_markup_escape_text(why, -1) : "",
+                    why ? "\n" : "");
+                section_text(section, entry);
+            } else {
+                GtkWidget *row = threat_row(fields[0], heading, fields[2], fields[3], why, excerpt);
                 gtk_container_add(GTK_CONTAINER(findings), row);
+            }
         } else if (!strncmp(line, "event|", 6)) {
             char *tag = line + 6, *txt = strchr(tag, '|');
             if (txt) *txt++ = '\0';
