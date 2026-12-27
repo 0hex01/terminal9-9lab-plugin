@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.6.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.6'
+VERSION = '1.7'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -609,7 +609,8 @@ USAGE
   9lab --help                      list commands without opening the dashboard
   9help                            show Terminal9 and 9Lab commands in this pane
   9lab <script>                    inspect source and open the dashboard
-  9<command> <script> [options]      each command maps to one analyzer
+  9<command> <script|dir> [options]  each command maps to one analyzer;
+                                    a directory audits every script inside
 
 ANALYSIS & SECURITY
   9malware 9intent 9obfuscation 9deobfuscate 9privilege 9persistence
@@ -632,6 +633,7 @@ REPORTS
 
 EXAMPLES
   9scan ~/Downloads/installer.sh     audit a downloaded installer before running it
+  9scan ~/Downloads                audit every script in a directory
   9report tool.sh --html out.html    save the report for a team review
   9full updater.sh --purpose "auto-updates /etc config"   record the intended use
   9full tool-1.3.sh tool-1.2.sh      compare against last release's baseline
@@ -3152,7 +3154,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.6\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3263,7 +3265,29 @@ class CheckingOutput:
         self.clear()
 
 
+def dir_audit(cmd, name, args):
+    """9<command> <dir> — audit every script under a directory; archives and
+    binaries get the same inspection as a lone file, plain data files are
+    skipped. compare and lab keep single-file semantics."""
+    root = Path(args[0]).resolve()
+    files = [f for f in sorted(root.rglob('*'))
+             if f.is_file() and not f.is_symlink()
+             and not any(part.startswith('.')
+                         for part in f.relative_to(root).parts)]
+    scripts = [f for f in files if file_kind(f) is None]
+    payloads = [f for f in files if file_kind(f) not in (None, 'Other file')]
+    print(f'9{name} — {root}: {len(scripts)} scripts, '
+          f'{len(payloads)} non-script files, '
+          f'{len(files) - len(scripts) - len(payloads)} skipped')
+    for f in scripts + payloads:
+        print(f'\n── {f.relative_to(root)} ──')
+        dispatch(cmd, name, [str(f)] + list(args[1:]))
+    print(f'\n9{name}: {len(scripts)} scripts audited, '
+          f'{len(payloads)} non-script files inspected')
+
 def dispatch(cmd, name, args):
+    if cmd not in (cmd_compare, cmd_lab) and args and Path(args[0]).is_dir():
+        return dir_audit(cmd, name, args)
     if cmd not in (cmd_full, cmd_report) and args and Path(args[0]).is_file():
         path = Path(args[0]).resolve()
         kind = file_kind(path)
@@ -3282,7 +3306,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.6')
+        print('9Lab 1.7')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
