@@ -228,6 +228,52 @@ static void append_detail(GtkWidget *section, char *detail)
 
 static void code_buf_free(GString *b) { g_string_free(b, TRUE); }
 
+/* While a selection drag is held near the top/bottom edge of the scrolled
+ * window, keep scrolling so a highlight can run the whole report. */
+static guint edge_scroll_id = 0;
+static GtkWidget *edge_scroll_sw = NULL;
+
+static gboolean edge_scroll_tick(gpointer unused)
+{
+    (void)unused;
+    GtkWidget *sw = edge_scroll_sw;
+    GdkWindow *win = sw ? gtk_widget_get_window(sw) : NULL;
+    if (!win) { edge_scroll_id = 0; return G_SOURCE_REMOVE; }
+    GdkDevice *dev = gdk_seat_get_pointer(
+        gdk_display_get_default_seat(gtk_widget_get_display(sw)));
+    gint y; GdkModifierType mask;
+    gdk_window_get_device_position(win, dev, NULL, &y, &mask);
+    GtkAllocation a;
+    gtk_widget_get_allocation(sw, &a);
+    double step = 0;
+    if ((mask & GDK_BUTTON1_MASK) && y < 20) step = (20 - y) + 4;
+    else if ((mask & GDK_BUTTON1_MASK) && y > a.height - 20)
+        step = (y - (a.height - 20)) + 4;
+    if (step <= 0) { edge_scroll_id = 0; return G_SOURCE_REMOVE; }
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+        GTK_SCROLLED_WINDOW(sw));
+    gtk_adjustment_set_value(adj,
+        gtk_adjustment_get_value(adj) + (y < 20 ? -step : step));
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean select_autoscroll(GtkWidget *label, GdkEventMotion *ev,
+                                  GtkWidget *sw)
+{
+    if (!(ev->state & GDK_BUTTON1_MASK)) return FALSE;
+    GtkAllocation a;
+    gtk_widget_get_allocation(sw, &a);
+    gint y = 0;
+    if (!gtk_widget_translate_coordinates(label, sw, 0, (gint)ev->y, NULL, &y))
+        return FALSE;
+    if (y < 20 || y > a.height - 20) {
+        edge_scroll_sw = sw;
+        if (!edge_scroll_id)
+            edge_scroll_id = g_timeout_add(30, edge_scroll_tick, NULL);
+    }
+    return FALSE;
+}
+
 /* All findings text accumulates per monitor, then renders into ONE label at
  * the end — drag-selection spans entries, notes, code lines and monitors
  * instead of stopping at a widget boundary. */
@@ -402,6 +448,9 @@ static GtkWidget *report_body(char *text)
         gtk_label_set_xalign(GTK_LABEL(l), 0);
         gtk_label_set_line_wrap(GTK_LABEL(l), TRUE);
         gtk_label_set_line_wrap_mode(GTK_LABEL(l), PANGO_WRAP_WORD_CHAR);
+        gtk_widget_add_events(l, GDK_BUTTON1_MOTION_MASK);
+        g_signal_connect(l, "motion-notify-event",
+                         G_CALLBACK(select_autoscroll), scroll);
         gtk_box_pack_start(GTK_BOX(merged), l, FALSE, FALSE, 0);
         gtk_list_box_insert(GTK_LIST_BOX(findings), merged, 0);
     }
