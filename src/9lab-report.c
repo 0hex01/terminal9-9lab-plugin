@@ -456,12 +456,13 @@ static GtkWidget *report_body(char *text)
     }
 
     g_hash_table_foreach(sections, add_pages, NULL);
-    if (*script && risk >= 0) {
+    if (*script) {
         char *m = quality < 0 ? g_markup_printf_escaped("<b>%s</b>  ·  %s", script, lang)
                               : g_markup_printf_escaped("<b>%s</b>  ·  %s · %d lines", script, lang, lines);
         GtkWidget *sub = gtk_label_new(NULL);
         gtk_label_set_markup(GTK_LABEL(sub), m);
         g_free(m);
+        gtk_label_set_selectable(GTK_LABEL(sub), TRUE);
         gtk_widget_set_halign(sub, GTK_ALIGN_START);
         gtk_box_pack_start(GTK_BOX(box), sub, FALSE, FALSE, 0);
     }
@@ -701,7 +702,20 @@ static GtkWidget *report_window(const Terminal9NativeHostV1 *host, GtkWidget *wi
         return NULL;
 
     t9_setup_window_controls(window, NULL, NULL, NULL);
-    host->set_window_title(window, "9lab — Terminal9 File and Script Laboratory");
+    {
+        /* Name the window for the file under review. */
+        const char *sl = !strncmp(text, "script=", 7) ? text + 7
+                                                     : strstr(text, "\nscript=");
+        if (sl && sl != text + 7) sl += 8;
+        if (sl) {
+            const char *e = strchr(sl, '\n');
+            g_autofree gchar *name = e ? g_strndup(sl, e - sl) : g_strdup(sl);
+            g_autofree gchar *title = g_strdup_printf(
+                "9lab — %s", *name ? name : "File and Script Laboratory");
+            host->set_window_title(window, title);
+        } else
+            host->set_window_title(window, "9lab — Terminal9 File and Script Laboratory");
+    }
     gtk_window_set_default_size(GTK_WINDOW(window), 940, 720);
 
     {
@@ -743,7 +757,7 @@ terminal9_native_plugin_init_v1(const Terminal9NativeHostV1 *host)
 {
     static const Terminal9NativePluginV1 plugin = {
         TERMINAL9_NATIVE_PLUGIN_ABI_VERSION, sizeof(Terminal9NativePluginV1),
-        "9lab-1.6", "9lab Script Laboratory 1.7.1", report_window, NULL
+        "9lab-1.6", "9lab Script Laboratory 1.7.6", report_window, NULL
     };
     if (!host || host->abi_version != TERMINAL9_NATIVE_PLUGIN_ABI_VERSION)
         return NULL;

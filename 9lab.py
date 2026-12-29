@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.4.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.6.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -11,11 +11,13 @@ import ast
 import base64
 import binascii
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from contextlib import contextmanager, redirect_stdout
 import difflib
 import gzip
 import hashlib
+import io
 import zlib
 from functools import lru_cache
 import json
@@ -34,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.4'
+VERSION = '1.7.6'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -1058,7 +1060,7 @@ def file_report(path, kind, mode, payload=None, args=(), *, expected=None, purpo
             print(f'  [{severity}] {cat}: {label} — {excerpt}')
             print('   ', finding_explanation(cat, severity, label))
     items = file_items(rep, mode)
-    contents = gui_payload(path.name, rep, items)
+    contents = gui_payload(str(path), rep, items)
     if mode in ('9full', '9test'):
         print_dashboard(contents)
     if mode == '9report':
@@ -1070,7 +1072,7 @@ def file_report(path, kind, mode, payload=None, args=(), *, expected=None, purpo
         print(status, flush=True)
         publish_dashboard(payload, contents + f'status={status}\n', save=True)
     elif mode in ('9lab', '9test') or '--gui' in args:
-        open_gui(path.name, rep, items, '')
+        open_gui(str(path), rep, items, '')
 
 
 def band(score):
@@ -2209,7 +2211,7 @@ def cmd_report(args):
     print(render_text_report(path.name, rep))
     save_exports(path, rep, args)
     if gui:
-        open_gui(path.name, rep, test_items(path, text, lang, rep, '9report'), text)
+        open_gui(str(path), rep, test_items(path, text, lang, rep, '9report'), text)
 
 
 def build_report(path, text, lang, *, dynamic=True):
@@ -2614,7 +2616,7 @@ def gui_payload(path_name, rep, items, text='', mode='9lab'):
     """Line-based payload for 9lab-report.so."""
     lines = ['9lab-gui-v1']
     if rep:
-        lines += [f'script={field(path_name)}', f'risk={rep["risk"]}',
+        lines += [f'script={field(str(Path(path_name).resolve()))}', f'risk={rep["risk"]}',
                   f'quality={rep["quality"]}', f'band={band(rep["risk"])}',
                   f'lang={rep["lang"]}', f'lines={rep["lines"]}']
     for key in ('risk_note', 'quality_note', 'integrity', 'purpose', 'priority'):
@@ -2710,7 +2712,7 @@ def cmd_lab(args):
     text = read_script(path)
     lang = find_lang(path, text)
     rep = build_report(path, text, lang, dynamic=False)
-    open_gui(path.name, rep, test_items(path, text, lang, rep), text)
+    open_gui(str(path), rep, test_items(path, text, lang, rep), text)
 
 
 def open_gui(name, rep, items, text):
@@ -2718,15 +2720,19 @@ def open_gui(name, rep, items, text):
 
 
 def launch_dashboard(contents, *, save=False):
+    # Each window reads its own snapshot, even when two panes launch together.
+    payload = new_run('dashboard') / 'report.guireport'
+    publish_dashboard(payload, contents, save=save)
+    if os.environ.get('NINELAB_DIR_AUDIT') == '1':
+        # Directory audits stay in the terminal — one window per file would
+        # flood the screen; the payload is still published for 9lab views.
+        return payload
     so = ROOT / SO_NAME
     if not so.is_file():
         sys.exit(f'{SO_NAME} not found — run make in the plugin folder first.')
     terminal = os.getenv('TERMINAL9_BIN') or shutil.which('terminal9')
     if not terminal:
         sys.exit('Terminal9 not found on PATH — the GUI window needs the host.')
-    # Each window reads its own snapshot, even when two panes launch together.
-    payload = new_run('dashboard') / 'report.guireport'
-    publish_dashboard(payload, contents, save=save)
     env = dict(os.environ, TERMINAL9_NATIVE_PLUGIN_DIR=str(ROOT),
                TERMINAL9_WINDOW_PLUGIN=PLUGIN_ID, TERMINAL9_WINDOW_TARGET=str(payload))
     env['NINELAB_PARENT_PID'] = env.pop('TERM9_OWNER', '')
@@ -2867,8 +2873,8 @@ def cmd_test(args):
     print(f'9test — {path.name} ({lang}): running all analyzers…')
     rep = build_report(path, text, lang)
     items = test_items(path, text, lang, rep, '9test')
-    print_dashboard(gui_payload(path.name, rep, items, text))
-    open_gui(path.name, rep, items, text)
+    print_dashboard(gui_payload(str(path), rep, items, text))
+    open_gui(str(path), rep, items, text)
 
 
 def print_dashboard(contents):
@@ -3002,7 +3008,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
         reason = cause + '. Only the source review was performed.'
         items = [(name, 'idle', reason, 0) if level == 'idle' else (name, level, detail, score)
                  for name, level, detail, score in test_items(path, text, lang, rep)]
-        contents = gui_payload(path.name, rep, items, text)
+        contents = gui_payload(str(path), rep, items, text)
         print_dashboard(contents)
         print(reason, flush=True)
         publish_dashboard(payload, contents + f'status={reason}\n', save=True)
@@ -3010,7 +3016,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
     items = test_items(path, text, lang, rep, 'preview')
     pending = [(name, 'running', 'Queued for 9full', 0) for name, level, *_ in items if level == 'idle']
     pending.append(('9full', 'running', 'Analyzing script', 0))
-    publish_dashboard(payload, gui_payload(path.name, rep, items + pending, text) + 'running=1\n')
+    publish_dashboard(payload, gui_payload(str(path), rep, items + pending, text) + 'running=1\n')
     print(f'9full — {path.name}\nRisk {rep["risk"]}/100 — {rep["risk_note"]}\n'
           f'Quality {rep["quality"]}/100 — {rep["quality_note"]}', flush=True)
     completed = {}
@@ -3019,11 +3025,11 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
     dynamic = {'profile', 'memleak', 'fuzz', 'ghost', 'trace', 'debug', 'canary',
                'timetravel', 'explore', 'fingerprint', 'chaos', 'simnet'}
     # 9report and 9test share one instrumented run and one dashboard below.
+    jobs = []
     for cmd, handler in COMMANDS.items():
         if cmd in ('lab', 'install', 'plugin-install', 'full', 'report', 'test'):
             continue
         name = '9' + cmd
-        print(f'\n{name} — {cmd_title(cmd)}', flush=True)
         args = [str(path)]
         reason = ''
         if cmd == 'compare':
@@ -3043,16 +3049,61 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
             reason = 'System call tracing requires strace.'
         elif (cmd in dynamic or cmd == 'syntax') and lang != 'elf' and not shutil.which(INTERP[lang]):
             reason = f'The {lang} interpreter is unavailable.'
+        jobs.append((cmd, name, handler, args, reason))
+
+    # The checks are subprocess-bound (sandbox runs) — run them concurrently.
+    # Each worker's stdout goes to its own buffer via a thread-local proxy so
+    # sections still print in command order afterwards.
+    class _ThreadStdout:
+        def __init__(self, real):
+            self._real = real
+            self._local = threading.local()
+        def write(self, s):
+            buf = getattr(self._local, 'buf', None)
+            return (buf or self._real).write(s)
+        def flush(self):
+            buf = getattr(self._local, 'buf', None)
+            return (buf or self._real).flush()
+        def __getattr__(self, attr):
+            return getattr(self._real, attr)
+
+    parallel_out = _ThreadStdout(sys.stdout)
+    def _run_job(job):
+        _cmd, name, handler, args, _reason = job
+        buf = io.StringIO()
+        parallel_out._local.buf = buf
+        try:
+            result = handler(args)
+            return name, result, buf.getvalue(), None
+        except (Exception, SystemExit) as exc:
+            detail = f'Check failed — {exc or type(exc).__name__}'
+            return name, None, buf.getvalue(), detail
+        finally:
+            parallel_out._local.buf = None
+
+    runnable = [j for j in jobs if not j[4]]
+    results = {}
+    sys.stdout = parallel_out
+    try:
+        with ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 4)) as pool:
+            for name, result, text_out, fail in pool.map(_run_job, runnable):
+                results[name] = (result, text_out, fail)
+    finally:
+        sys.stdout = parallel_out._real
+
+    for cmd, name, handler, args, reason in jobs:
+        print(f'\n{name} — {cmd_title(cmd)}', flush=True)
         if reason:
             print('  Not run — ' + reason)
             completed[name] = (name, 'idle', reason, 0)
             continue
-        try:
-            result = handler(args)
-        except (Exception, SystemExit) as exc:
-            detail = f'Check failed — {exc or type(exc).__name__}'
-            print('  ' + detail, flush=True)
-            completed[name] = (name, 'failed', detail, 0)
+        result, text_out, fail = results[name]
+        if text_out:
+            sys.stdout.write(text_out)
+            sys.stdout.flush()
+        if fail is not None:
+            print('  ' + fail, flush=True)
+            completed[name] = (name, 'failed', fail, 0)
             continue
         if cmd == 'profile':
             completed[name] = (name, 'info', result, 0)
@@ -3092,7 +3143,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
     for name in ('9report', '9test', '9full'):
         completed[name] = (name, severity, 'Overall risk', risk)
     items = [completed.get(row[0], row) for row in items]
-    contents = gui_payload(path.name, rep, items, text)
+    contents = gui_payload(str(path), rep, items, text)
     print_dashboard(contents)
     status = '9full complete' if rep['ghost'] else '9full complete — sandbox unavailable'
     print(status, flush=True)
@@ -3126,14 +3177,15 @@ def cmd_full(args):
     if options.sha256 is not None and not re.fullmatch('[0-9a-fA-F]{64}', options.sha256):
         parser.error('--sha256 requires exactly 64 hexadecimal characters')
     purpose = options.purpose
-    if purpose is None and sys.stdin.isatty() and sys.stdout.isatty():
+    if (purpose is None and os.environ.get('NINELAB_DIR_AUDIT') != '1'
+            and sys.stdin.isatty() and sys.stdout.isatty()):
         try:
             purpose = input('What is this script or file supposed to do? (Enter if unknown) ')
         except EOFError:
             purpose = ''
     purpose = printable_output(field(purpose or '')).strip()
     initial = gui_payload('', {}, [('9full', 'running', 'Starting checks', 0)], mode='starting')
-    initial += f'script={field(path.name)}\nrunning=1\n'
+    initial += f'script={field(str(path.resolve()))}\nrunning=1\n'
     payload = launch_dashboard(initial)
     log = payload.with_name('9full.log')
     try:
@@ -3198,7 +3250,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.4\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.6\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3323,9 +3375,13 @@ def dir_audit(cmd, name, args):
     print(f'9{name} — {root}: {len(scripts)} scripts, '
           f'{len(payloads)} non-script files, '
           f'{len(files) - len(scripts) - len(payloads)} skipped')
-    for f in scripts + payloads:
-        print(f'\n── {f.relative_to(root)} ──')
-        dispatch(cmd, name, [str(f)] + list(args[1:]))
+    os.environ['NINELAB_DIR_AUDIT'] = '1'
+    try:
+        for f in scripts + payloads:
+            print(f'\n── {f.relative_to(root)} ──')
+            dispatch(cmd, name, [str(f)] + list(args[1:]))
+    finally:
+        os.environ.pop('NINELAB_DIR_AUDIT', None)
     print(f'\n9{name}: {len(scripts)} scripts audited, '
           f'{len(payloads)} non-script files inspected')
 
@@ -3355,7 +3411,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.4')
+        print('9Lab 1.7.6')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
