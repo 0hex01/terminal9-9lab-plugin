@@ -242,6 +242,8 @@ PACKAGE_HINTS = {'bash': 'shellcheck', 'python': 'bandit ruff', 'ruby': 'rubocop
 
 # ---------------------------------------------------------------- helpers
 def find_lang(path, text):
+    if text.startswith('\x7fELF'):
+        return 'elf'
     first = text.split('\n', 1)[0] if text else ''
     if first.startswith('#!'):
         words = first[2:].split()
@@ -688,7 +690,9 @@ def bwrap_args(run_dir, *, net=False, work='bind', env=None, tmpfs_size='6710886
 
 def interp_cmd(lang, run_dir, trace=None, extra=None):
     """Command to run the script inside the sandbox; strace wrapper if asked."""
-    inner = [INTERP.get(lang, '/bin/bash'), f'/tmp/9lab-script{lang_ext(lang)}']
+    target = f'/tmp/9lab-script{lang_ext(lang)}'
+    # ELF binaries exec directly — no interpreter.
+    inner = [target] if lang == 'elf' else [INTERP.get(lang, '/bin/bash'), target]
     if extra:
         inner += list(extra)
     if trace:
@@ -701,7 +705,8 @@ def interp_cmd(lang, run_dir, trace=None, extra=None):
 
 def lang_ext(lang):
     return {'python': '.py', 'ruby': '.rb', 'perl': '.pl', 'node': '.js',
-            'php': '.php', 'lua': '.lua', 'powershell': '.ps1'}.get(lang, '.sh')
+            'php': '.php', 'lua': '.lua', 'powershell': '.ps1',
+            'elf': ''}.get(lang, '.sh')
 
 
 def can_trace():
@@ -1005,9 +1010,14 @@ def file_items(rep, mode):
         applicable.update(('9test', '9report'))
     if rep['lang'] in ('Archive', 'ZIP archive', 'Debian package', 'AppImage'):
         applicable.add('9destructive')
+    elf_dynamic = {'9ghost', '9trace', '9debug', '9canary', '9timetravel',
+                   '9explore', '9fingerprint', '9chaos', '9simnet', '9impact',
+                   '9profile', '9race', '9memleak', '9fuzz'}
     for name, *_ in monitor_items([]):
         if name not in applicable:
             reason = f'{rep["lang"]} — this check requires supported script source.'
+            if rep['lang'] == 'ELF program' and name in elf_dynamic:
+                reason = f'Runs on binaries — invoke {name} on this file directly.'
             if name in ('9report', '9test', '9full'):
                 reason = f'This inspection was requested with {mode}.'
             rows.append((name, 'idle', reason, 0))
@@ -1798,7 +1808,11 @@ def cmd_debug(args):
     workdir = run_dir / 'work'
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(path, workdir / ('script' + lang_ext(lang)))
-    if lang == 'bash':
+    if lang == 'elf':
+        # copyfile drops the exec bit — restore it for direct execution
+        os.chmod(workdir / 'script', 0o700)
+        inner = ['/work/script']
+    elif lang == 'bash':
         inner = ['/bin/bash', '-x', '/work/script.sh']
     elif lang == 'python':
         inner = ['python3', '-X', 'dev', '-X', 'faulthandler', '/work/script.py']
@@ -2720,9 +2734,12 @@ def launch_dashboard(contents, *, save=False):
     receiver, sender = socket.socketpair()
     with receiver, sender, diagnostics.open('wb') as errors:
         env['NINELAB_READY_FD'] = str(sender.fileno())
+        # No start_new_session: the launcher keeps the pane's session until
+        # terminal9's sudo gate passes, so the prompt lands on this pane's
+        # tty; the window detaches itself right after.
         host = subprocess.Popen([terminal], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=errors,
-                                start_new_session=True, pass_fds=(sender.fileno(),))
+                                pass_fds=(sender.fileno(),))
         sender.close()
         receiver.settimeout(5)
         try:
@@ -3024,7 +3041,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
             reason = 'The bubblewrap sandbox is unavailable.'
         elif cmd == 'trace' and not can_trace():
             reason = 'System call tracing requires strace.'
-        elif (cmd in dynamic or cmd == 'syntax') and not shutil.which(INTERP[lang]):
+        elif (cmd in dynamic or cmd == 'syntax') and lang != 'elf' and not shutil.which(INTERP[lang]):
             reason = f'The {lang} interpreter is unavailable.'
         if reason:
             print('  Not run — ' + reason)
@@ -3321,7 +3338,12 @@ def dispatch(cmd, name, args):
         if kind:
             if name in ('scan', 'test', 'lab', 'malware', 'permissions', 'privilege'):
                 return file_report(path, kind, '9' + name)
-            sys.exit(f'9{name} requires script source. Use 9scan or 9full for {kind}.')
+            if name in ('ghost', 'trace', 'debug', 'canary', 'timetravel',
+                        'explore', 'fingerprint', 'chaos', 'simnet', 'impact',
+                        'profile', 'race', 'memleak', 'fuzz') and kind == 'ELF program':
+                pass  # dynamic checks run ELF binaries directly in the sandbox
+            else:
+                sys.exit(f'9{name} requires script source. Use 9scan or 9full for {kind}.')
     cmd(args)
 
 
