@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.1.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.3.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.1'
+VERSION = '1.7.3'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -3137,17 +3137,18 @@ def cmd_full(args):
 
 
 def authenticate(*, terminal9_install=False):
-    # Probe the same command, ignoring cached tickets. Kodachi permits sudo true.
-    cmd = ['/usr/bin/sudo', '-k', '--', '/usr/bin/id', '-u']
-    probe = subprocess.run([cmd[0], '-n', *cmd[1:]], capture_output=True)
+    # -n -k ignores cached tickets, so a zero return means the user never
+    # needs a password at all (NOPASSWD) — the check cannot verify anything.
+    cmd = ['/usr/bin/sudo', '--', '/usr/bin/id', '-u']
+    probe = subprocess.run([cmd[0], '-n', '-k', *cmd[1:]], capture_output=True)
     if probe.returncode == 0:
         raise RuntimeError('Passwordless sudo cannot verify the plugin password.')
-    # Terminal9 runs sudo -v after confirmation. Check that ticket silently.
-    if terminal9_install:
-        ticket = subprocess.run([cmd[0], '-n', *cmd[2:]], capture_output=True)
-        if ticket.returncode == 0 and ticket.stdout.strip() == b'0':
-            return
-    if subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode:
+    # A live sudo ticket (9passwordx or normal caching) satisfies the check.
+    ticket = subprocess.run([cmd[0], '-n', *cmd[1:]], capture_output=True)
+    if ticket.returncode == 0 and ticket.stdout.strip() == b'0':
+        return
+    if subprocess.run([cmd[0], '-p', 'Terminal9: run 9lab (sudo password): ',
+                       *cmd[1:]], stdout=subprocess.DEVNULL).returncode:
         raise RuntimeError('Authentication cancelled or unsuccessful.')
 
 
@@ -3164,7 +3165,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.1\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.3\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3316,7 +3317,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.1')
+        print('9Lab 1.7.3')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
