@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.3.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.4.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.3'
+VERSION = '1.7.4'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -3152,7 +3152,23 @@ def authenticate(*, terminal9_install=False):
         raise RuntimeError('Authentication cancelled or unsuccessful.')
 
 
+def ensure_tools():
+    """Install the distro packages the analyzers shell out to, if missing."""
+    wanted = {'bwrap': 'bubblewrap', 'strace': 'strace', 'clamscan': 'clamav',
+              'readelf': 'binutils', 'file': 'file', 'unsquashfs': 'squashfs-tools',
+              '7z': 'p7zip-full', 'dpkg-deb': 'dpkg'}
+    missing = sorted({pkg for tool, pkg in wanted.items() if not shutil.which(tool)})
+    if not missing:
+        return
+    print('9lab: installing analyzer tools:', ' '.join(missing), flush=True)
+    subprocess.run(['/usr/bin/sudo', '--', 'apt-get', 'update', '-qq'])
+    if subprocess.run(['/usr/bin/sudo', '--', 'apt-get', 'install', '-y',
+                       *missing]).returncode:
+        print('9lab: some analyzer tools failed to install — the affected checks will report "Not run".', flush=True)
+
+
 def install():
+    ensure_tools()
     PLUGINS.mkdir(mode=0o700, parents=True, exist_ok=True)
     if PLUGINS.is_symlink():
         raise RuntimeError('Refusing a symlink plugin directory.')
@@ -3165,7 +3181,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.3\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.4\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3317,7 +3333,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.3')
+        print('9Lab 1.7.4')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
@@ -3329,6 +3345,7 @@ def main(argv):
         # no privilege to gate; skip the load-time password check.
         if os.environ.get('TERMINAL9_SANDBOX') != '1':
             authenticate()
+            ensure_tools()
         return 0
     if installing:
         authenticate(terminal9_install=argv[0] == 'plugin-install')
