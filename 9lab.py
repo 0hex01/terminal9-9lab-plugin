@@ -1550,6 +1550,12 @@ def cmd_envtest(args):
         if r['rc']:
             failures.append(f'{name} ({state})')
     if failures:
+        rcs = {f.rsplit('(', 1)[-1].rstrip(')') for f in failures}
+        if len(failures) == len(variants) and len(rcs) == 1:
+            tail = r['out'].strip().splitlines()[-1].rstrip('.') if r['out'].strip() else ''
+            return 'warn', (f'Fails identically in every environment ({rcs.pop()})'
+                            + (f' — {tail[:100]}' if tail else '')
+                            + '. The failure is not environment-related.')
         return 'warn', 'Unsuccessful environments: ' + ', '.join(failures)
     return 'ok', f'All {len(variants)} environments returned exit code zero.'
 
