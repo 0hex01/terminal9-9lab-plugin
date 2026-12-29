@@ -1,0 +1,6 @@
+terminal9-plugin-cleanup-v1
+# 9lab 1.7.12
+file 9lab.py
+file 9lab-report.so
+file 9lab-eset.sha256.gz
+data 9lab

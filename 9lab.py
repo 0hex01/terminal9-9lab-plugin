@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.9.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.13.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.9'
+VERSION = '1.7.13'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -194,10 +194,10 @@ RULES = {
     'race': [
         (r'/tmp/\$\$|/tmp/[a-z]+\$\$', 'warn', 'predictable temp path (race) — use mktemp'),
         (r'mkdir\s+/?tmp/', 'low', 'mkdir in shared /tmp without mktemp -d'),
-        (r'&\s*(#.*)?$', 'info', 'backgrounded command'),
+        (r'(?<!&)&(?!&)\s*(#.*)?$', 'info', 'backgrounded command'),
         (r'touch\s+[^ ]*\.lock|test\s+-f.*\.lock', 'warn', 'lockfile without flock'),
         (r'\bthreading\b', 'info', 'uses threads'),
-        (r'&\s*$', 'info', 'runs in background'),
+        (r'(?<!&)&(?!&)\s*$', 'info', 'runs in background'),
     ],
     'errors': [
         (r'2>\s*/dev/null', 'info', 'silences stderr'),
@@ -274,6 +274,63 @@ def read_script(path):
 
 
 QUOTED_SPAN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|\'[^\'\\]*(?:\\.[^\'\\]*)*\'')
+# Regions where word splitting cannot happen: [[ ]] tests and (( ))/$(( ))
+# arithmetic. May span multiple lines.
+NONSPLIT_SPAN = re.compile(r'\[\[[\s\S]*?\]\]|\(\([\s\S]*?\)\)')
+# A long run of pure hex is a readable literal (digest, byte table) — not a
+# base64 blob.
+HEX_RUN = re.compile(r'[0-9a-fA-F]{48,}')
+
+
+_ESC_BYTES = {'t': 9, 'n': 10, 'v': 11, 'f': 12, 'r': 13, 'a': 7, 'b': 8, '0': 0}
+
+
+def _cmdsub_spans(text):
+    """Char ranges of $( ) command substitutions — counts nested parens and
+    skips quoted sections so inner $( ) or )-in-quotes don't cut it short."""
+    spans, i, n = [], 0, len(text)
+    while i < n:
+        if text.startswith('$(', i):
+            depth, j, quote = 1, i + 2, None
+            while j < n and depth:
+                c = text[j]
+                if quote:
+                    if c == quote:
+                        quote = None
+                    elif quote == '"' and c == '\\':
+                        j += 1
+                elif c in ('"', "'"):
+                    quote = c
+                elif c == '(' or text.startswith('$(', j):
+                    depth += 1
+                    j += 1 if text.startswith('$(', j) else 0
+                elif c == ')':
+                    depth -= 1
+                j += 1
+            spans.append((i, j))
+            i = j
+        else:
+            i += 1
+    return spans
+
+
+def _mask_spans(text, spans):
+    out, pos = [], 0
+    for a, b in spans:
+        out.append(text[pos:a])
+        out.append('\n' * text[a:b].count('\n'))
+        pos = b
+    out.append(text[pos:])
+    return ''.join(out)
+
+
+def _sequential_hex_table(line):
+    """True when a line is a run of consecutively-numbered \\xNN escapes —
+    a byte-range table (charset/printability map), not an encoded payload."""
+    vals = []
+    for m in re.finditer(r'\\x([0-9a-fA-F]{2})|\\([tnvfrab0])', line):
+        vals.append(int(m.group(1), 16) if m.group(1) else _ESC_BYTES[m.group(2)])
+    return len(vals) >= 4 and all(v - p == 1 for p, v in zip(vals, vals[1:]))
 
 
 def scan(path, cats=None, text=None, lang=None):
@@ -286,6 +343,39 @@ def scan(path, cats=None, text=None, lang=None):
     lines = text.splitlines()
     comment = '#' if lang in ('bash', 'python', 'ruby', 'perl', 'powershell') \
         else '//' if lang in ('node', 'php') else None
+    # Bare triple-quoted statements are docstrings — never executed, don't flag.
+    # Strings bound to a name or passed as arguments stay scannable: they can
+    # hold embedded scripts (heredoc-style content is real detection surface).
+    doclines = set()
+    if lang == 'python':
+        in_tq = None        # open triple-quote delimiter
+        in_tq_doc = False   # that string sits at statement position
+        for n, line in enumerate(lines, 1):
+            if in_tq:
+                if in_tq_doc:
+                    doclines.add(n)
+                if in_tq in line:
+                    in_tq, in_tq_doc = None, False
+                continue
+            m = re.search(r'[rRfFbBuU]{0,2}("""|\'\'\')', line)
+            if m:
+                q = m.group(1)
+                bare = line.lstrip().startswith(m.group(0))
+                if q not in line[m.end():]:
+                    in_tq, in_tq_doc = q, bare
+                elif bare:
+                    doclines.add(n)
+    # For the word-splitting checks: quotes, [[ ]] tests and (( ))/$(( ))
+    # arithmetic never word-split, and spans may cross lines.
+    keep_lines = lambda m: '\n' * m.group(0).count('\n')
+    safe_src = text
+    if comment == '#':
+        # Comment prose can contain apostrophes that pair with real quotes
+        # and corrupt span matching — comments are never code.
+        safe_src = re.sub(r'(^|[\s;&|()])#[^\n]*', r'\1', safe_src)
+    safe_src = _mask_spans(safe_src, _cmdsub_spans(safe_src))
+    safe_lines = QUOTED_SPAN.sub(
+        keep_lines, NONSPLIT_SPAN.sub(keep_lines, safe_src)).splitlines()
     for cat in out:
         for rx, sev, label in RULES[cat]:
             # Backtick substitution only exists in POSIX shells, perl, ruby and
@@ -298,8 +388,21 @@ def scan(path, cats=None, text=None, lang=None):
                 # Comments describe code but are never executed — don't flag them.
                 if comment and line.lstrip().startswith(comment):
                     continue
-                # Quoted expansions cannot word-split — test what is outside quotes.
-                target = QUOTED_SPAN.sub('', line) if 'unbraced' in label else line
+                if n in doclines:
+                    continue
+                # Quoted expansions, [[ ]] and (( )) cannot word-split — test
+                # what is outside them.
+                target = safe_lines[n - 1] \
+                    if 'unbraced' in label or 'unquoted variable in test' in label else line
+                if 'unbraced' in label:
+                    # Assignment RHS never word-splits.
+                    target = re.sub(r'\b(?:local|declare|typeset|readonly|export)\b'
+                                    r'(?:\s+-[\w]+)*(?:\s+\w+=[^\s;&|]*)*', '', target)
+                    target = re.sub(r'^\s*(?:\w+=[^\s;&|]*\s*)+', '', target)
+                if 'base64-looking' in label:
+                    target = HEX_RUN.sub('', target)
+                if 'hex-escaped' in label and _sequential_hex_table(line):
+                    continue
                 if pat.search(target):
                     out[cat].append((sev, n, label, line.strip()[:120]))
     # whole-file checks
@@ -342,7 +445,13 @@ def deadcode_checks(text, lang, path=None):
             # Only the block the exit/return sits in goes dead — dedented
             # lines are outside it and stay reachable.
             rest = []
+            depth = sum(map(line.count, '([{')) - sum(map(line.count, ')]}'))
             for i, (dead, orig) in enumerate(zip(mlines[n:], lines[n:]), n + 1):
+                # An unclosed ( [ { means the statement continues — those
+                # lines are part of the exit/return, not after it.
+                if depth > 0:
+                    depth += sum(map(dead.count, '([{')) - sum(map(dead.count, ')]}'))
+                    continue
                 if not dead.strip() or dead.lstrip().startswith('#'):
                     continue
                 if len(dead) - len(dead.lstrip()) < indent:
@@ -380,7 +489,15 @@ def deadcode_checks(text, lang, path=None):
                         continue
                 cand.append(p)
             siblings = '\n'.join(p.read_text(errors='replace') for p in cand)
+        test_framework = lang == 'python' and re.search(r'\b(unittest|TestCase|pytest)\b',
+                                                        masked)
         for name in names:
+            if name.startswith('__') and name.endswith('__'):
+                continue
+            if test_framework and (name.startswith('test_') or name in
+                                   ('setUp', 'tearDown', 'setUpClass', 'tearDownClass',
+                                    'setUpModule', 'tearDownModule')):
+                continue
             if not re.search(r'\b' + re.escape(name) + r'\b', body):
                 if re.search(r'\b' + re.escape(name) + r'\b', siblings):
                     continue
@@ -574,6 +691,12 @@ def script_commands(text, lang):
     elif lang == 'bash':
         # Only command positions can name a dependency. Arguments such as
         # the message in `echo skipped | cat` are ordinary data.
+        # Heredoc delimiters and functions defined in the file itself are not
+        # external commands either.
+        local_names = {m.group(1) or m.group(2)
+                       for m in re.finditer(r'^\s*(?:function\s+([A-Za-z_][\w-]*)|'
+                                            r'([A-Za-z_][\w-]*)\s*\(\s*\))', text, re.M)}
+        local_names.update(re.findall(r'<<-?\s*[\'"]?(\w+)[\'"]?', text))
         for line in text.splitlines():
             lexer = shlex.shlex(line, posix=True, punctuation_chars=';&|()')
             lexer.whitespace_split = True
@@ -592,6 +715,7 @@ def script_commands(text, lang):
             except ValueError:
                 # An unmatched quote may continue on the next line.
                 continue
+        cmds -= local_names
     else:
         # Loop variables are not commands.
         loop_vars = set(re.findall(r'\bfor\s+([A-Za-z_]\w*)\s+in\b', text))
@@ -671,6 +795,8 @@ USAGE
   9lab <script>                    inspect source and open the dashboard
   9<command> <script|dir> [options]  each command maps to one analyzer;
                                     a directory audits every script inside
+                                    (--all also descends dot-dirs and
+                                    inspects plain data files)
 
 ANALYSIS & SECURITY
   9malware 9intent 9obfuscation 9deobfuscate 9privilege 9persistence
@@ -1605,7 +1731,10 @@ def distro_findings(text):
         for n, line in enumerate(lines, 1):
             if line.lstrip().startswith('#'):
                 continue
-            if rx.search(line):
+            # The plugin's own name is not a distro construct.
+            check = line.replace('9vm-kodachi', '').replace('9vm_kodachi', '') \
+                if distro == 'Kodachi' else line
+            if rx.search(check):
                 found.append(('warn', n, f'{distro}-specific construct', line.strip()[:90]))
                 break
     if re.search(r'^#!.*\bsh\b', text):
@@ -2662,7 +2791,8 @@ def source_context(rep, text):
     for n, line in enumerate(source, 1):
         if find_urls(line):
             related.setdefault('intent', []).append(('info', n, 'Endpoint referenced here', line))
-        encoded = bool(re.search(r'(?:\\x[0-9a-fA-F]{2}){4,}', line))
+        encoded = bool(re.search(r'(?:\\x[0-9a-fA-F]{2}){4,}', line)
+                       and not _sequential_hex_table(line))
         if not encoded:
             # Long base64-alphabet runs are usually just paths — only flag
             # candidates that actually decode to printable text.
@@ -3437,7 +3567,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.9\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.13\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3551,14 +3681,19 @@ class CheckingOutput:
 def dir_audit(cmd, name, args):
     """9<command> <dir> — audit every script under a directory; archives and
     binaries get the same inspection as a lone file, plain data files are
-    skipped. compare and lab keep single-file semantics."""
+    skipped. compare and lab keep single-file semantics. `--all` also
+    descends into dot-directories and inspects plain data files."""
+    include_all = '--all' in args
+    args = [a for a in args if a != '--all']
     root = Path(args[0]).resolve()
     files = [f for f in sorted(root.rglob('*'))
              if f.is_file() and not f.is_symlink()
-             and not any(part.startswith('.')
-                         for part in f.relative_to(root).parts)]
+             and (include_all or not any(part.startswith('.')
+                         for part in f.relative_to(root).parts))]
     scripts = [f for f in files if file_kind(f) is None]
-    payloads = [f for f in files if file_kind(f) not in (None, 'Other file')]
+    payloads = [f for f in files
+                if file_kind(f) not in (None, 'Other file')
+                or (include_all and file_kind(f) == 'Other file')]
     print(f'9{name} — {root}: {len(scripts)} scripts, '
           f'{len(payloads)} non-script files, '
           f'{len(files) - len(scripts) - len(payloads)} skipped')
@@ -3598,7 +3733,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.9')
+        print('9Lab 1.7.13')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
