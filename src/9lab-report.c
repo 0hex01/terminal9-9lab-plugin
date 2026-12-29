@@ -296,6 +296,14 @@ static GString *mon_buf(GHashTable *secbuf, GPtrArray *order, const char *name)
     return b;
 }
 
+// Python field() escapes literal pipes as \x1f so they survive the
+// '|'-separated payload; restore them inside each field after splitting.
+static void unesc(char *s)
+{
+    for (; *s; s++)
+        if (*s == '\x1f') *s = '|';
+}
+
 static GtkWidget *report_body(char *text)
 {
     GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
@@ -339,17 +347,18 @@ static GtkWidget *report_body(char *text)
     char *save = NULL;
     for (char *line = strtok_r(text, "\n", &save); line;
          line = strtok_r(NULL, "\n", &save)) {
-        if (!strncmp(line, "script=", 7)) g_strlcpy(script, line + 7, sizeof script);
+        if (!strncmp(line, "script=", 7)) { unesc(line + 7); g_strlcpy(script, line + 7, sizeof script); }
         else if (!strncmp(line, "lang=", 5)) g_strlcpy(lang, line + 5, sizeof lang);
         else if (!strncmp(line, "summary=", 8)) {
+            unesc(line + 8);
             if (summary->len) g_string_append_c(summary, '\n');
             g_string_append(summary, line + 8);
         }
-        else if (!strncmp(line, "integrity=", 10)) integrity = line + 10;
-        else if (!strncmp(line, "purpose=", 8)) purpose = line + 8;
-        else if (!strncmp(line, "priority=", 9)) priority = line + 9;
-        else if (!strncmp(line, "risk_note=", 10)) risk_note = line + 10;
-        else if (!strncmp(line, "quality_note=", 13)) quality_note = line + 13;
+        else if (!strncmp(line, "integrity=", 10)) { unesc(line + 10); integrity = line + 10; }
+        else if (!strncmp(line, "purpose=", 8)) { unesc(line + 8); purpose = line + 8; }
+        else if (!strncmp(line, "priority=", 9)) { unesc(line + 9); priority = line + 9; }
+        else if (!strncmp(line, "risk_note=", 10)) { unesc(line + 10); risk_note = line + 10; }
+        else if (!strncmp(line, "quality_note=", 13)) { unesc(line + 13); quality_note = line + 13; }
         else if (!strncmp(line, "risk=", 5)) risk = atoi(line + 5);
         else if (!strncmp(line, "quality=", 8)) quality = atoi(line + 8);
         else if (!strncmp(line, "lines=", 6)) lines = atoi(line + 6);
@@ -364,6 +373,7 @@ static GtkWidget *report_body(char *text)
                 *det++ = '\0';
                 sc = strchr(det, '|');
                 if (sc) *sc++ = '\0';
+                unesc(det);
             }
             if (sc) score = atoi(sc);
             if (!flow) {
@@ -382,6 +392,7 @@ static GtkWidget *report_body(char *text)
         } else if (!strncmp(line, "note|", 5)) {
             g_auto(GStrv) fields = g_strsplit(line + 5, "|", 2);
             if (g_strv_length(fields) != 2) continue;
+            unesc(fields[1]);
             g_autofree char *esc = g_markup_escape_text(fields[1], -1);
             g_string_append_printf(mon_buf(secbuf, sec_order, fields[0]), "%s\n", esc);
         } else if (!strncmp(line, "code|", 5)) {
@@ -391,6 +402,7 @@ static GtkWidget *report_body(char *text)
             // whole block instead of a single line.
             g_auto(GStrv) fields = g_strsplit(line + 5, "|", 3);
             if (g_strv_length(fields) != 3) continue;
+            unesc(fields[2]);
             g_autofree char *esc = g_markup_escape_text(fields[2], -1);
             g_string_append_printf(mon_buf(secbuf, sec_order, fields[0]),
                 "<span font_family='monospace' foreground='#b00'>%4s  %s</span>\n",
@@ -400,6 +412,9 @@ static GtkWidget *report_body(char *text)
             // used a single field for the excerpt, without an explanation.
             g_auto(GStrv) fields = g_strsplit(line + 8, "|", 6);
             if (g_strv_length(fields) < 5) continue;
+            unesc(fields[3]);
+            unesc(fields[4]);
+            if (fields[5]) unesc(fields[5]);
             const char *why = fields[5] ? fields[4] : NULL;
             const char *excerpt = fields[5] ? fields[5] : fields[4];
             const char *category = !strcmp(fields[1], "malicious") ? "malware" : fields[1];
@@ -432,7 +447,7 @@ static GtkWidget *report_body(char *text)
             }
         } else if (!strncmp(line, "event|", 6)) {
             char *tag = line + 6, *txt = strchr(tag, '|');
-            if (txt) *txt++ = '\0';
+            if (txt) { *txt++ = '\0'; unesc(txt); }
             char *row = g_strdup_printf("[%s] %s", tag, txt ? txt : "");
             GtkWidget *l = gtk_label_new(row);
             g_free(row);

@@ -109,12 +109,13 @@ RULES = {
         (r'shadow|/etc/passwd\b', 'low', 'reads account databases'),
     ],
     'exfiltration': [
-        (r'curl[^|;&]*(-d|--data|-F|--form|-T|--upload)', 'high', 'uploads data with curl'),
+        (r'curl[^|;&]*(-d([^a-zA-Z-]|$)|--data\b|-F([^a-zA-Z-]|$)|--form\b|'
+         r'-T([^a-zA-Z-]|$)|--upload)', 'high', 'uploads data with curl'),
         (r'wget[^|;&]*--post', 'high', 'uploads data with wget'),
         (r'\b(scp|rsync|sftp|ftp)\b[^|;&]*[:@]', 'warn', 'transfers files to a remote host'),
         (r'\bnc\b[^|;&]*<|cat[^|;&]*\|\s*nc\b', 'high', 'pipes data to netcat'),
-        (r'(curl|wget|nc)\b[^|;&]*`(base64|tar|cat|find)[^`]*`|\|\s*curl\b[^|;&]*(-d|http)', 'high',
-         'encodes and sends data'),
+        (r'(curl|wget|nc)\b[^|;&]*`(base64|tar|cat|find)[^`]*`|\|\s*curl\b[^|;&]*'
+         r'(-d([^a-zA-Z-]|$)|http)', 'high', 'encodes and sends data'),
         (r'(telegram\.org|discord\.com/api|discordapp|pastebin|transfer\.sh|0x0\.st|file\.io|'
          r'webhook|requestbin|ngrok|burpcollaborator|interact\.sh|oast)', 'high',
          'contacts a known exfiltration/C2 endpoint'),
@@ -131,7 +132,7 @@ RULES = {
         (r'>\s*/dev/(sd|hd|nvme|vd)', 'crit', 'redirects output onto a disk'),
         (r'chmod\s+-R\s+0+\s|chmod\s+777\s+/', 'high', 'strips or opens permissions system-wide'),
         (r'\bmv\b[^|;&]*/dev/null', 'warn', 'moves files to /dev/null'),
-        (r'(rm|truncate|shred)[^|;&]*/(etc|var/log|usr|boot|proc)', 'high',
+        (r'\b(rm|truncate|shred)\b[^|;&]*/(etc|var/log|usr|boot|proc)', 'high',
          'deletes system files or logs'),
         (r'shutdown\b|reboot\b|halt\b|poweroff\b|init\s+0', 'warn', 'halts or reboots the machine'),
         (r'>\s*/(etc|boot|usr|var)/\S+', 'warn', 'overwrites a system file'),
@@ -279,10 +280,15 @@ def scan(path, cats=None, text=None, lang=None):
         lang = find_lang(path, text)
     out = {c: [] for c in (cats or RULES)}
     lines = text.splitlines()
+    comment = '#' if lang in ('bash', 'python', 'ruby', 'perl', 'powershell') \
+        else '//' if lang in ('node', 'php') else None
     for cat in out:
         for rx, sev, label in RULES[cat]:
             pat = re.compile(rx)  # 9eval: one compile per (cat, rule), required
             for n, line in enumerate(lines, 1):
+                # Comments describe code but are never executed — don't flag them.
+                if comment and line.lstrip().startswith(comment):
+                    continue
                 if pat.search(line):
                     out[cat].append((sev, n, label, line.strip()[:120]))
     # whole-file checks
@@ -313,19 +319,35 @@ def loop_checks(text, lang):
 def deadcode_checks(text, lang):
     found = []
     lines = text.splitlines()
-    for n, line in enumerate(lines, 1):
+    # String literals hold help text and embedded scripts — not executable code.
+    masked = text
+    if lang == 'python':
+        masked = re.sub(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'',
+                        lambda m: '\n' * m.group(0).count('\n'), text)
+    mlines = masked.splitlines()
+    for n, line in enumerate(mlines, 1):
         if re.match(r'^\s*(exit|return)\b', line):
-            rest = [(i, line) for i, line in enumerate(lines[n:], n + 1)
-                    if line.strip() and not line.lstrip().startswith('#')]
+            indent = len(line) - len(line.lstrip())
+            # Only the block the exit/return sits in goes dead — dedented
+            # lines are outside it and stay reachable.
+            rest = []
+            for i, (dead, orig) in enumerate(zip(mlines[n:], lines[n:]), n + 1):
+                if not dead.strip() or dead.lstrip().startswith('#'):
+                    continue
+                if len(dead) - len(dead.lstrip()) < indent:
+                    break
+                rest.append((i, orig))
+            if not rest:
+                continue
             for index, dead in rest[:3]:
                 found.append(('warn', index, 'code after exit/return may be unreachable',
                               dead.strip()[:80]))
             break
     if lang in ('bash', 'python'):
         defs = re.findall(r'^\s*(?:def|function)?\s*([A-Za-z_]\w+)\s*\(\s*\)\s*\{?|^\s*def\s+(\w+)\s*\(',
-                          text, re.M)
+                          masked, re.M)
         names = {a or b for a, b in defs if a or b}
-        body = re.sub(r'^\s*(def|function)\s+\w+.*$', '', text, flags=re.M)
+        body = re.sub(r'^\s*(def|function)\s+\w+.*$', '', masked, flags=re.M)
         for name in names:
             if not re.search(r'\b' + re.escape(name) + r'\b', body):
                 for n, line in enumerate(lines, 1):
@@ -2523,7 +2545,13 @@ def monitor_items(items, rep=None, mode='9lab'):
 
 
 def field(value):
-    return ' '.join(str(value).splitlines()).replace('|', '/')
+    # \x1f (unit separator) survives transport intact and displays as a real
+    # pipe after the readers restore it — '|| true' no longer shows as '// true'.
+    return ' '.join(str(value).splitlines()).replace('|', '\x1f')
+
+
+def unfield(value):
+    return str(value).replace('\x1f', '|')
 
 
 def source_context(rep, text):
@@ -2534,7 +2562,19 @@ def source_context(rep, text):
     for n, line in enumerate(source, 1):
         if find_urls(line):
             related.setdefault('intent', []).append(('info', n, 'Endpoint referenced here', line))
-        if re.search(r'[A-Za-z0-9+/]{20,}={0,2}|(?:\\x[0-9a-fA-F]{2}){4,}', line):
+        encoded = bool(re.search(r'(?:\\x[0-9a-fA-F]{2}){4,}', line))
+        if not encoded:
+            # Long base64-alphabet runs are usually just paths — only flag
+            # candidates that actually decode to printable text.
+            for m in re.finditer(r'[A-Za-z0-9+/]{20,}={0,2}', line):
+                try:
+                    out = base64.b64decode(m.group(0), validate=True).decode('utf-8', 'strict')
+                    if out and all(c in string.printable for c in out):
+                        encoded = True
+                        break
+                except (binascii.Error, ValueError, UnicodeDecodeError):
+                    pass
+        if encoded:
             related.setdefault('deobfuscate', []).append(('warn', n, 'Possible encoded block', line))
 
     ghost = rep.get('ghost', {})
@@ -2702,8 +2742,7 @@ def gui_payload(path_name, rep, items, text='', mode='9lab', pending=False):
         explanation = finding_explanation(cat, sev, label)
         if not n and 'facts' not in rep:
             explanation += ' The analyzer reported no single source location.'  # 9eval: one short suffix per finding
-        code = ' '.join(excerpt.splitlines())
-        lines.append(f'finding|{sev}|{cat}|{n}|{field(label)}|{field(explanation)}|{code}')
+        lines.append(f'finding|{sev}|{cat}|{n}|{field(label)}|{field(explanation)}|{field(excerpt)}')
     t = rep.get('ghost', {}).get('trace', {})
     for k in ('canary', 'persist'):
         for e in t.get(k, [])[:8]:
@@ -2935,22 +2974,23 @@ def print_dashboard(contents):
                      'crit': 'CRITICAL'}.get(level, level.upper())
             if level not in ('idle', 'failed', 'running'):
                 state += f' {score}%'  # 9eval: one short suffix per status line
-            sections[name] = [f'{name}  {state}  {detail}']
+            sections[name] = [f'{name}  {state}  {unfield(detail)}']
         elif kind == 'note':
             name, note = data.split('|', 1)
-            sections[name].append(note)
+            sections[name].append(unfield(note))
         elif kind == 'finding':
             severity, category, line, label, why, excerpt = data.split('|', 5)
             name = '9malware' if category == 'malicious' else '9' + category
             location = f'Line {line}' if line != '0' else 'File-wide'
-            sections[name].extend((f'{location} [{severity}] {label}', excerpt, why))
+            sections[name].extend((f'{location} [{severity}] {unfield(label)}',
+                                   unfield(excerpt), unfield(why)))
         elif kind == 'event':
-            events.append(data.replace('|', '  ', 1))
+            events.append(unfield(data).replace('|', '  ', 1))
         elif row.startswith('summary='):
-            summary.append(row[8:])
+            summary.append(unfield(row[8:]))
         elif '=' in row:
             key, value = row.split('=', 1)
-            metadata[key] = value
+            metadata[key] = unfield(value)
 
     print('\nMonitor results —', printable_output(metadata['script']))
     risk, quality = int(metadata['risk']), int(metadata['quality'])
