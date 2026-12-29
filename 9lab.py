@@ -170,7 +170,7 @@ RULES = {
         (r'rm\s+-[a-zA-Z]*r[a-zA-Z]*f?\s+"?\$\{?\w+\}?/', 'warn',
          'recursive rm on an unchecked variable path'),
         (r'cd\s+\$?\{?\w+\}?\s*;\s*rm\b', 'warn', 'rm after cd without &&'),
-        (r'\$((?!\{))', 'info', 'unbraced variable (possible word-splitting)'),
+        (r'\$(?!\{)[A-Za-z_0-9@*]', 'info', 'unbraced variable (possible word-splitting)'),
         (r'\bif\s+\[\s+.*==.*\]', 'low', '== inside [ ] is a bashism'),
         (r'`[^`]+`', 'low', 'legacy backtick substitution'),
         (r'\beval\b', 'warn', 'eval on constructed input'),
@@ -273,6 +273,9 @@ def read_script(path):
     return raw.decode('utf-8', errors='replace')
 
 
+QUOTED_SPAN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|\'[^\'\\]*(?:\\.[^\'\\]*)*\'')
+
+
 def scan(path, cats=None, text=None, lang=None):
     """Apply the RULES tables; return {category: [(sev, lineno, label, line)]}."""
     if text is None:
@@ -295,13 +298,15 @@ def scan(path, cats=None, text=None, lang=None):
                 # Comments describe code but are never executed — don't flag them.
                 if comment and line.lstrip().startswith(comment):
                     continue
-                if pat.search(line):
+                # Quoted expansions cannot word-split — test what is outside quotes.
+                target = QUOTED_SPAN.sub('', line) if 'unbraced' in label else line
+                if pat.search(target):
                     out[cat].append((sev, n, label, line.strip()[:120]))
     # whole-file checks
     if 'loop' in out:
         out['loop'] += loop_checks(text, lang)
     if 'deadcode' in out:
-        out['deadcode'] += deadcode_checks(text, lang)
+        out['deadcode'] += deadcode_checks(text, lang, path)
     if 'errors' in out:
         out['errors'] += error_checks(text, lang)
     if 'malicious' in out:
@@ -322,7 +327,7 @@ def loop_checks(text, lang):
     return found
 
 
-def deadcode_checks(text, lang):
+def deadcode_checks(text, lang, path=None):
     found = []
     lines = text.splitlines()
     # String literals hold help text and embedded scripts — not executable code.
@@ -354,8 +359,18 @@ def deadcode_checks(text, lang):
                           masked, re.M)
         names = {a or b for a, b in defs if a or b}
         body = re.sub(r'^\s*(def|function)\s+\w+.*$', '', masked, flags=re.M)
+        siblings = ''
+        if path is not None and lang == 'python':
+            # Other files import this module — a function can be called from
+            # there even though single-file analysis cannot see it.
+            path = Path(path)
+            siblings = '\n'.join(p.read_text(errors='replace')
+                                 for p in sorted(path.parent.glob('*.py'))
+                                 if p.resolve() != path.resolve())
         for name in names:
             if not re.search(r'\b' + re.escape(name) + r'\b', body):
+                if re.search(r'\b' + re.escape(name) + r'\b', siblings):
+                    continue
                 for n, line in enumerate(lines, 1):
                     if re.match(r'^\s*(def|function)?\s*' + re.escape(name) + r'\s*\(', line):
                         found.append(('low', n, f'function "{name}" is never called', ''))
