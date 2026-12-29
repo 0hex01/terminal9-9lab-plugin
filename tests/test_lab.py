@@ -185,7 +185,8 @@ class ScriptCase(unittest.TestCase):
         payload = launch.call_args.args[0]
         self.assertNotIn('Unverified dependency: skipped', payload)
         self.assertIn('finding|warn|deadcode|4|', payload)
-        self.assertIn('earlier exit or return can skip this statement.|echo skipped | cat', payload)
+        self.assertIn('earlier exit or return can skip this statement.|echo skipped | cat',
+                      lab.unfield(payload))
         self.assertIn('item|9ghost|idle|', payload)
 
     def test_python_syntax_location(self):
@@ -223,7 +224,7 @@ class ScriptCase(unittest.TestCase):
             preview = payload.read_text()
             self.assertIn('running=1', preview)
             self.assertIn('item|9full|running|', preview)
-            self.assertIn('risk=', preview)
+            self.assertNotIn('risk=', preview)
             raise KeyboardInterrupt
 
         with patch.object(lab, 'launch_dashboard', side_effect=launch) as opened, \
@@ -316,7 +317,7 @@ class ScriptCase(unittest.TestCase):
                 if number != '0':
                     self.assertIn('Line ' + number + ' [', output.getvalue())
                 for part in (label, why, excerpt):
-                    self.assertIn(part, output.getvalue())
+                    self.assertIn(lab.unfield(part), output.getvalue())
 
     def test_purpose_prioritizes_unexplained_actions_without_changing_scores(self):
         rep = {'risk': 13, 'findings': {'privilege': [('low', 2, 'sudo', '')],

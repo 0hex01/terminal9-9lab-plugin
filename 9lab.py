@@ -75,7 +75,7 @@ RULES = {
         (r'\bsu\s+(-|root)\b|\bsu\s*$', 'warn', 'switches to root'),
         (r'chmod\s+[+u]?s|chmod\s+[0-7]*4[0-7]{3}|setcap\b', 'high', 'sets setuid/capabilities on a binary'),
         (r'\bvisudo|/etc/sudoers', 'high', 'touches sudoers configuration'),
-        (r'id\s+-u|\bwhoami\b|\broot\b', 'info', 'checks for root'),
+        (r'id\s+-u|\bwhoami\b|\bEUID\b|\$UID\b|\bgete?uid\b', 'info', 'checks for root'),
         (r'\becho\s+[^|]*>>?\s*/etc/sudoers', 'crit', 'writes to sudoers'),
     ],
     'persistence': [
@@ -134,7 +134,8 @@ RULES = {
         (r'\bmv\b[^|;&]*/dev/null', 'warn', 'moves files to /dev/null'),
         (r'\b(rm|truncate|shred)\b[^|;&]*/(etc|var/log|usr|boot|proc)', 'high',
          'deletes system files or logs'),
-        (r'shutdown\b|reboot\b|halt\b|poweroff\b|init\s+0', 'warn', 'halts or reboots the machine'),
+        (r'\bshutdown\b|(?<![\w-])reboot\b|\bhalt\b|\bpoweroff\b|\binit\s+0', 'warn',
+         'halts or reboots the machine'),
         (r'>\s*/(etc|boot|usr|var)/\S+', 'warn', 'overwrites a system file'),
         (r'rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+\S', 'low', 'recursive/forced delete'),
     ],
@@ -284,6 +285,11 @@ def scan(path, cats=None, text=None, lang=None):
         else '//' if lang in ('node', 'php') else None
     for cat in out:
         for rx, sev, label in RULES[cat]:
+            # Backtick substitution only exists in POSIX shells, perl, ruby and
+            # php — python has no backtick operator and in node `..` is a
+            # template literal. Flagging it there only catches docstring prose.
+            if lang in ('python', 'node') and 'backtick' in label:
+                continue
             pat = re.compile(rx)  # 9eval: one compile per (cat, rule), required
             for n, line in enumerate(lines, 1):
                 # Comments describe code but are never executed — don't flag them.
@@ -1409,7 +1415,7 @@ def cmd_syntax(args):
     emit('Syntax validation', f)
 
 
-def depcheck_sets(text, lang):
+def depcheck_sets(text, lang, path=None):
     """Return (present, missing) dependency lists — shared by 9depcheck/9test."""
     missing, present = [], []
     if lang == 'python':
@@ -1417,12 +1423,23 @@ def depcheck_sets(text, lang):
         stdlib = set(sys.stdlib_module_names) if hasattr(sys, 'stdlib_module_names') \
             else set(os.listdir(sysconfig.get_paths()['stdlib']))
         for mod in sorted(script_commands(text, lang)):
-            (present if mod in stdlib or mod in sys.builtin_module_names else missing).append(mod)
+            if (mod in stdlib or mod in sys.builtin_module_names
+                    # A sibling module ships with the script — python puts the
+                    # script's own directory on sys.path when it runs.
+                    or path and ((path.parent / (mod + '.py')).is_file()
+                                 or (path.parent / mod / '__init__.py').is_file())):
+                present.append(mod)
+            else:
+                missing.append(mod)
     elif lang == 'node':
         core = set('fs path os net http https url util child_process crypto stream events '
                    'readline process zlib buffer assert cluster dns tls tty vm'.split())
         for mod in sorted(script_commands(text, lang)):
-            (present if mod in core else missing).append(mod)
+            if (mod in core or path and ((path.parent / (mod + '.js')).is_file()
+                                         or (path.parent / 'node_modules' / mod).is_dir())):
+                present.append(mod)
+            else:
+                missing.append(mod)
     else:
         for cmd in sorted(script_commands(text, lang)):
             (present if shutil.which(cmd) else missing).append(cmd)
@@ -1434,7 +1451,7 @@ def cmd_depcheck(args):
     text = read_script(path)
     lang = find_lang(path, text)
     print(f'9depcheck — {path.name} ({lang})')
-    present, missing = depcheck_sets(text, lang)
+    present, missing = depcheck_sets(text, lang, path)
     for name in present[:20]:
         print(f'  [OK]    {name}')
     for name in missing[:40]:
@@ -1521,12 +1538,15 @@ DISTRO_TABLE = [('Debian/Ubuntu', r'\b(apt(-get)?|apt|dpkg|update-alternatives)\
 
 def distro_findings(text):
     found = []
+    lines = text.splitlines()
     for distro, pat in DISTRO_TABLE:
-        for m in re.finditer(pat, text):
-            n = text[:m.start()].count('\n') + 1
-            found.append(('warn', n, f'{distro}-specific construct',
-                          text.splitlines()[n - 1].strip()[:90]))
-            break
+        rx = re.compile(pat)
+        for n, line in enumerate(lines, 1):
+            if line.lstrip().startswith('#'):
+                continue
+            if rx.search(line):
+                found.append(('warn', n, f'{distro}-specific construct', line.strip()[:90]))
+                break
     if re.search(r'^#!.*\bsh\b', text):
         for n, line in enumerate(text.splitlines(), 1):
             if re.search(r'\[\[|==|function\s+\w+|\blocal\b', line):
@@ -2289,7 +2309,7 @@ def build_report(path, text, lang, *, dynamic=True):
                  'canary_hits': r.get('canary_hits', [])}
     allf.update(syntax=syn, depscan=depscan_findings(text), distrotest=distro_findings(text))
     source = text.splitlines()
-    _, missing = depcheck_sets(text, lang)
+    _, missing = depcheck_sets(text, lang, path)
     allf['depcheck'] = []
     unresolved = set(missing)
     for number, line in enumerate(source, 1):
@@ -2554,6 +2574,24 @@ def unfield(value):
     return str(value).replace('\x1f', '|')
 
 
+def base64_decodes(blob):
+    """True only for runs that decode to printable text — paths and hex IDs
+    share the base64 alphabet but are not encoded payloads."""
+    try:
+        out = base64.b64decode(blob).decode('utf-8', 'strict')
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return False
+    return bool(out) and all(c in string.printable for c in out)
+
+
+def count_encoded_blocks(text):
+    """Encoded blobs that actually decode — mirrors cmd_deobfuscate's verdict."""
+    n = len(re.findall(r'(?:\\x[0-9a-fA-F]{2}){4,}|(?:\\[0-7]{3}){4,}', text))
+    n += sum(1 for m in re.finditer(r'[A-Za-z0-9+/]{20,}={0,2}', text)
+             if base64_decodes(m.group(0)))
+    return n
+
+
 def source_context(rep, text):
     """Supplement analyzer findings without changing the scores or claiming causation."""
     findings = rep.get('findings', {})
@@ -2566,14 +2604,8 @@ def source_context(rep, text):
         if not encoded:
             # Long base64-alphabet runs are usually just paths — only flag
             # candidates that actually decode to printable text.
-            for m in re.finditer(r'[A-Za-z0-9+/]{20,}={0,2}', line):
-                try:
-                    out = base64.b64decode(m.group(0), validate=True).decode('utf-8', 'strict')
-                    if out and all(c in string.printable for c in out):
-                        encoded = True
-                        break
-                except (binascii.Error, ValueError, UnicodeDecodeError):
-                    pass
+            encoded = any(base64_decodes(m.group(0))
+                          for m in re.finditer(r'[A-Za-z0-9+/]{20,}={0,2}', line))
         if encoded:
             related.setdefault('deobfuscate', []).append(('warn', n, 'Possible encoded block', line))
 
@@ -2848,9 +2880,12 @@ def publish_dashboard(payload, contents, *, save=False):
     pending.write_text(contents)
     pending.replace(payload)
     if save:
-        latest = payload.with_name('latest')
-        os.link(payload, latest)
-        latest.replace(DATA / 'last-report.guireport')
+        # Stage inside DATA so the final rename never crosses filesystems —
+        # payload may live on tmpfs while DATA is on disk.
+        target = DATA / 'last-report.guireport'
+        staged = target.with_suffix('.pending')
+        staged.write_text(contents)
+        staged.replace(target)
 
 
 def test_items(path, text, lang, rep, mode='9lab'):
@@ -2877,8 +2912,7 @@ def test_items(path, text, lang, rep, mode='9lab'):
                   f'{syn} error(s)' if syn else 'parses clean', min(100, syn * 25)))
     items.append(('9intent', 'info',
                   f'{len(find_urls(text))} endpoint(s), {len(text.splitlines())} lines', 0))
-    deob = len(re.findall(r'[A-Za-z0-9+/]{20,}={0,2}', text)) + \
-        len(re.findall(r'(\\x[0-9a-fA-F]{2}){4,}', text))
+    deob = count_encoded_blocks(text)
     items.append(('9deobfuscate', 'warn' if deob else 'ok',
                   f'{deob} decodable block(s)' if deob else 'nothing encoded',
                   item_score('warn' if deob else 'ok', deob)))
@@ -2887,7 +2921,7 @@ def test_items(path, text, lang, rep, mode='9lab'):
                   item_score(worst_sev(dep), len(dep))))
     missing = f_all.get('depcheck')
     if missing is None:
-        _, missing = depcheck_sets(text, lang)
+        _, missing = depcheck_sets(text, lang, path)
     items.append(('9depcheck', 'warn' if missing else 'ok',
                   f'{len(missing)} unverified' if missing else 'all deps present',
                   min(100, len(missing) * 15)))
