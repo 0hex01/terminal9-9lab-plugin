@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.6.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.7.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.6'
+VERSION = '1.7.7'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -2719,14 +2719,8 @@ def open_gui(name, rep, items, text):
     launch_dashboard(gui_payload(name, rep, items, text), save=True)
 
 
-def launch_dashboard(contents, *, save=False):
-    # Each window reads its own snapshot, even when two panes launch together.
-    payload = new_run('dashboard') / 'report.guireport'
-    publish_dashboard(payload, contents, save=save)
-    if os.environ.get('NINELAB_DIR_AUDIT') == '1':
-        # Directory audits stay in the terminal — one window per file would
-        # flood the screen; the payload is still published for 9lab views.
-        return payload
+def open_dashboard_window(payload):
+    """Spawn the Terminal9 window that renders an existing payload file."""
     so = ROOT / SO_NAME
     if not so.is_file():
         sys.exit(f'{SO_NAME} not found — run make in the plugin folder first.')
@@ -2756,6 +2750,17 @@ def launch_dashboard(contents, *, save=False):
             state = f'launcher exit {host.returncode}' if host.poll() else 'no window confirmation'
             print(f'9Lab could not confirm the dashboard opened ({state}). '
                   f'Terminal9 diagnostics: {diagnostics}', file=sys.stderr)
+
+
+def launch_dashboard(contents, *, save=False):
+    # Each window reads its own snapshot, even when two panes launch together.
+    payload = new_run('dashboard') / 'report.guireport'
+    publish_dashboard(payload, contents, save=save)
+    if os.environ.get('NINELAB_DIR_AUDIT') == '1':
+        # Directory audits stay in the terminal while they run; cmd_full
+        # opens each finished report window on completion instead.
+        return payload
+    open_dashboard_window(payload)
     return payload
 
 
@@ -2994,10 +2999,12 @@ def full_checks(path, payload, baseline=None, *, expected=None, purpose=''):
         shutil.copyfile(path, snapshot)
         with snapshot.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
-        script_checks(snapshot, payload, baseline, digest, expected, purpose)
+        script_checks(snapshot, payload, baseline, digest, expected, purpose,
+                      shown=path)
 
 
-def script_checks(path, payload, baseline, digest, expected, purpose):
+def script_checks(path, payload, baseline, digest, expected, purpose, shown=None):
+    shown = path if shown is None else shown
     text = read_script(path)
     lang = find_lang(path, text)
     rep = build_report(path, text, lang, dynamic=False)
@@ -3008,7 +3015,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
         reason = cause + '. Only the source review was performed.'
         items = [(name, 'idle', reason, 0) if level == 'idle' else (name, level, detail, score)
                  for name, level, detail, score in test_items(path, text, lang, rep)]
-        contents = gui_payload(str(path), rep, items, text)
+        contents = gui_payload(str(shown), rep, items, text)
         print_dashboard(contents)
         print(reason, flush=True)
         publish_dashboard(payload, contents + f'status={reason}\n', save=True)
@@ -3016,7 +3023,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
     items = test_items(path, text, lang, rep, 'preview')
     pending = [(name, 'running', 'Queued for 9full', 0) for name, level, *_ in items if level == 'idle']
     pending.append(('9full', 'running', 'Analyzing script', 0))
-    publish_dashboard(payload, gui_payload(str(path), rep, items + pending, text) + 'running=1\n')
+    publish_dashboard(payload, gui_payload(str(shown), rep, items + pending, text) + 'running=1\n')
     print(f'9full — {path.name}\nRisk {rep["risk"]}/100 — {rep["risk_note"]}\n'
           f'Quality {rep["quality"]}/100 — {rep["quality_note"]}', flush=True)
     completed = {}
@@ -3143,7 +3150,7 @@ def script_checks(path, payload, baseline, digest, expected, purpose):
     for name in ('9report', '9test', '9full'):
         completed[name] = (name, severity, 'Overall risk', risk)
     items = [completed.get(row[0], row) for row in items]
-    contents = gui_payload(str(path), rep, items, text)
+    contents = gui_payload(str(shown), rep, items, text)
     print_dashboard(contents)
     status = '9full complete' if rep['ghost'] else '9full complete — sandbox unavailable'
     print(status, flush=True)
@@ -3191,6 +3198,10 @@ def cmd_full(args):
     try:
         with full_output(log):
             full_checks(path, payload, baseline, expected=(options.sha256 or "").lower(), purpose=purpose)
+        if os.environ.get('NINELAB_DIR_AUDIT') == '1':
+            # Each completed file gets its report window — launches are
+            # silent while a sudo ticket (9passwordx) is live.
+            open_dashboard_window(payload)
     except (Exception, SystemExit, KeyboardInterrupt) as exc:
         preview = payload.read_text().replace('\nrunning=1\n', '\n')
         rows = [f'item|{row.split("|")[1]}|idle|9full stopped before completion|0'
@@ -3250,7 +3261,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.6\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.7\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3411,7 +3422,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.6')
+        print('9Lab 1.7.7')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:

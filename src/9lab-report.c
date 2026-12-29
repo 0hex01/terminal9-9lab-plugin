@@ -691,6 +691,19 @@ static void dashboard_mapped(GtkWidget *window, gpointer data)
 #endif
 }
 
+struct title_job { const Terminal9NativeHostV1 *host;
+                   GtkWidget *window; gchar *title; };
+
+static gboolean apply_report_title(gpointer data)
+{
+    struct title_job *job = data;
+    job->host->set_window_title(job->window, job->title);
+    g_object_unref(job->window);
+    g_free(job->title);
+    g_free(job);
+    return G_SOURCE_REMOVE;
+}
+
 static GtkWidget *report_window(const Terminal9NativeHostV1 *host, GtkWidget *window,
                                 const gchar *target, gboolean private_mode,
                                 gpointer *instance, GError **error)
@@ -703,18 +716,25 @@ static GtkWidget *report_window(const Terminal9NativeHostV1 *host, GtkWidget *wi
 
     t9_setup_window_controls(window, NULL, NULL, NULL);
     {
-        /* Name the window for the file under review. */
+        /* Name the window for the file under review — deferred because the
+         * host applies the plugin's display name after this returns. */
         const char *sl = !strncmp(text, "script=", 7) ? text + 7
                                                      : strstr(text, "\nscript=");
         if (sl && sl != text + 7) sl += 8;
+        gchar *title = NULL;
         if (sl) {
             const char *e = strchr(sl, '\n');
-            g_autofree gchar *name = e ? g_strndup(sl, e - sl) : g_strdup(sl);
-            g_autofree gchar *title = g_strdup_printf(
-                "9lab — %s", *name ? name : "File and Script Laboratory");
-            host->set_window_title(window, title);
-        } else
-            host->set_window_title(window, "9lab — Terminal9 File and Script Laboratory");
+            gchar *name = e ? g_strndup(sl, e - sl) : g_strdup(sl);
+            title = g_strdup_printf("9lab — %s", *name ? name : "File and Script Laboratory");
+            g_free(name);
+        } else {
+            title = g_strdup("9lab — Terminal9 File and Script Laboratory");
+        }
+        struct title_job *j = g_new0(struct title_job, 1);
+        j->host = host;
+        j->window = g_object_ref(window);
+        j->title = title;
+        g_idle_add(apply_report_title, j);
     }
     gtk_window_set_default_size(GTK_WINDOW(window), 940, 720);
 
@@ -757,7 +777,7 @@ terminal9_native_plugin_init_v1(const Terminal9NativeHostV1 *host)
 {
     static const Terminal9NativePluginV1 plugin = {
         TERMINAL9_NATIVE_PLUGIN_ABI_VERSION, sizeof(Terminal9NativePluginV1),
-        "9lab-1.6", "9lab Script Laboratory 1.7.6", report_window, NULL
+        "9lab-1.6", "9lab Script Laboratory 1.7.7", report_window, NULL
     };
     if (!host || host->abi_version != TERMINAL9_NATIVE_PLUGIN_ABI_VERSION)
         return NULL;

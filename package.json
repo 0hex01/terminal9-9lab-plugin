@@ -1,6 +1,6 @@
 {
   "name": "@0hex01/terminal9-9lab-plugin",
-  "version": "1.7.6",
+  "version": "1.7.7",
   "description": "9lab \u2014 script security analysis and testing laboratory for Terminal9: static analysis, deobfuscation, disposable bubblewrap ghost execution, digital canary, chaos testing and behavioral fingerprinting <https://terminal9.neocities.org/9lab.html>",
   "files": [
     "9lab.bash",
@@ -17,7 +17,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/0hex01/terminal9-9lab-plugin.git"
+    "url": "git+https://github.com/0hex01/terminal9-9lab-plugin-1.7.7.git"
   },
   "keywords": [
     "terminal9",
