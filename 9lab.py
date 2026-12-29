@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.7.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.8.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.7'
+VERSION = '1.7.8'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -2214,6 +2214,29 @@ def cmd_report(args):
         open_gui(str(path), rep, test_items(path, text, lang, rep, '9report'), text)
 
 
+def dynamic_findings(ghost):
+    """Behavioral findings from the sandboxed run, folded into the score."""
+    if not ghost:
+        return []
+    trace = ghost.get('trace') or {}
+    hits = ghost.get('canary_hits') or []
+    out = []
+    if hits or trace.get('canary') or 'CANARY' in ghost.get('out', '').upper():
+        detail = ', '.join(hits[:5] or trace.get('canary', [])[:5])
+        out.append(('crit', 0, 'Accessed a canary credential during the sandboxed run', detail))
+    if trace.get('persist'):
+        out.append(('high', 0, 'Wrote to a persistence location during the sandboxed run',
+                    ', '.join(trace['persist'][:5])))
+    ext = [a for a in trace.get('net', []) if not local_socket(a)]
+    if ext:
+        out.append(('warn', 0, f'Attempted {len(ext)} outbound network connection(s) in the sandbox',
+                    ', '.join(ext[:6])))
+    if trace.get('perm'):
+        out.append(('warn', 0, f'Privileged syscall activity ({len(trace["perm"])}) in the sandbox',
+                    ', '.join(trace['perm'][:5])))
+    return out
+
+
 def build_report(path, text, lang, *, dynamic=True):
     allf = scan(path, text=text, lang=lang)
     coverage = add_signatures(path, allf)
@@ -2249,10 +2272,16 @@ def build_report(path, text, lang, *, dynamic=True):
             unresolved.remove(dependency)
     for dependency in sorted(unresolved):
         allf['depcheck'].append(('warn', 0, f'Unverified dependency: {dependency}', ''))
+    allf['dynamic'] = dynamic_findings(ghost) if dynamic else []
     for cat, rows in allf.items():
         allf[cat] = [(sev, n, label, source[n - 1].strip() if 0 < n <= len(source) else excerpt)
                      for sev, n, label, excerpt in rows]
     risk, quality, risk_note, quality_note = score_details(allf)
+    if allf['dynamic']:
+        pts = sum(RISK_POINTS.get(sev, 0) for sev, *_ in allf['dynamic'])
+        capped = risk + pts > 100
+        risk = min(100, risk + pts)
+        risk_note += f' + {pts} points from sandbox behavior' + (' (capped at 100)' if capped else '')
     return {'lang': lang, 'findings': allf, 'coverage': coverage, 'ghost': ghost,
             'summary': script_summary(text, lang, ghost, allf), 'risk': risk,
             'risk_note': risk_note, 'quality_note': quality_note,
@@ -2612,15 +2641,19 @@ def location_note(name, rep, lines):
     return ''
 
 
-def gui_payload(path_name, rep, items, text='', mode='9lab'):
+def gui_payload(path_name, rep, items, text='', mode='9lab', pending=False):
     """Line-based payload for 9lab-report.so."""
     lines = ['9lab-gui-v1']
     if rep:
-        lines += [f'script={field(str(Path(path_name).resolve()))}', f'risk={rep["risk"]}',
-                  f'quality={rep["quality"]}', f'band={band(rep["risk"])}',
+        lines += [f'script={field(str(Path(path_name).resolve()))}',
                   f'lang={rep["lang"]}', f'lines={rep["lines"]}']
+        if not pending:
+            # Hold the scores until the check battery finishes — the sandbox
+            # behavior findings can still raise them.
+            lines += [f'risk={rep["risk"]}', f'quality={rep["quality"]}',
+                      f'band={band(rep["risk"])}']
     for key in ('risk_note', 'quality_note', 'integrity', 'purpose', 'priority'):
-        if rep.get(key):
+        if rep.get(key) and not (pending and key in ('risk_note', 'quality_note')):
             lines.append(f'{key}={field(rep[key])}')
     entries = list(monitor_items(items, rep, mode))
     for entry in entries:
@@ -3023,8 +3056,9 @@ def script_checks(path, payload, baseline, digest, expected, purpose, shown=None
     items = test_items(path, text, lang, rep, 'preview')
     pending = [(name, 'running', 'Queued for 9full', 0) for name, level, *_ in items if level == 'idle']
     pending.append(('9full', 'running', 'Analyzing script', 0))
-    publish_dashboard(payload, gui_payload(str(shown), rep, items + pending, text) + 'running=1\n')
-    print(f'9full — {path.name}\nRisk {rep["risk"]}/100 — {rep["risk_note"]}\n'
+    publish_dashboard(payload, gui_payload(str(shown), rep, items + pending, text, pending=True)
+                      + 'running=1\n')
+    print(f'9full — {path.name}\nRisk (static review so far) {rep["risk"]}/100 — sandbox checks may raise it\n'
           f'Quality {rep["quality"]}/100 — {rep["quality_note"]}', flush=True)
     completed = {}
     comparison = []
@@ -3261,7 +3295,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.7\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.8\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3422,7 +3456,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.7')
+        print('9Lab 1.7.8')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:

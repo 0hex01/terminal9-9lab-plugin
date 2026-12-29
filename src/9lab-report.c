@@ -267,7 +267,15 @@ static gboolean select_autoscroll(GtkWidget *label, GdkEventMotion *ev,
     if (!gtk_widget_translate_coordinates(label, sw, 0, (gint)ev->y, NULL, &y))
         return FALSE;
     if (y < 20 || y > a.height - 20) {
-        edge_scroll_sw = sw;
+        if (edge_scroll_sw != sw) {
+            /* Weak pointer: a report refresh destroys the scrolled window
+             * mid-drag; the tick must see NULL instead of freed memory. */
+            if (edge_scroll_sw)
+                g_object_remove_weak_pointer(G_OBJECT(edge_scroll_sw),
+                                             (gpointer *)&edge_scroll_sw);
+            edge_scroll_sw = sw;
+            g_object_add_weak_pointer(G_OBJECT(sw), (gpointer *)&edge_scroll_sw);
+        }
         if (!edge_scroll_id)
             edge_scroll_id = g_timeout_add(30, edge_scroll_tick, NULL);
     }
@@ -777,7 +785,7 @@ terminal9_native_plugin_init_v1(const Terminal9NativeHostV1 *host)
 {
     static const Terminal9NativePluginV1 plugin = {
         TERMINAL9_NATIVE_PLUGIN_ABI_VERSION, sizeof(Terminal9NativePluginV1),
-        "9lab-1.6", "9lab Script Laboratory 1.7.7", report_window, NULL
+        "9lab-1.6", "9lab Script Laboratory 1.7.8", report_window, NULL
     };
     if (!host || host->abi_version != TERMINAL9_NATIVE_PLUGIN_ABI_VERSION)
         return NULL;
