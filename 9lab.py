@@ -362,11 +362,24 @@ def deadcode_checks(text, lang, path=None):
         siblings = ''
         if path is not None and lang == 'python':
             # Other files import this module — a function can be called from
-            # there even though single-file analysis cannot see it.
+            # there even though single-file analysis cannot see it. Installed
+            # copies often sit beside extensionless python executables
+            # (vm_provision.py next to vm-session), so include any sibling
+            # whose shebang names python, not just *.py.
             path = Path(path)
-            siblings = '\n'.join(p.read_text(errors='replace')
-                                 for p in sorted(path.parent.glob('*.py'))
-                                 if p.resolve() != path.resolve())
+            cand = []
+            for p in sorted(path.parent.iterdir()):
+                if not p.is_file() or p.resolve() == path.resolve():
+                    continue
+                if p.suffix != '.py':
+                    try:
+                        with p.open('rb') as f:
+                            if b'python' not in f.readline(200):
+                                continue
+                    except OSError:
+                        continue
+                cand.append(p)
+            siblings = '\n'.join(p.read_text(errors='replace') for p in cand)
         for name in names:
             if not re.search(r'\b' + re.escape(name) + r'\b', body):
                 if re.search(r'\b' + re.escape(name) + r'\b', siblings):
