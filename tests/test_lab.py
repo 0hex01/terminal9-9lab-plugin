@@ -104,6 +104,17 @@ class ScriptCase(unittest.TestCase):
         self.assertIn('made.txt', r['fs']['new'])
         self.assertFalse((self.dir / 'made.txt').exists())
 
+    def test_stage_siblings_copies_imported_local_modules(self):
+        (self.dir / 'policy.py').write_text('X = 1\n')
+        script = self.dir / 'main.py'
+        script.write_text('from policy import X\nimport json\nprint(X)\n')
+        work = self.dir / 'work'
+        work.mkdir()
+        lab.stage_siblings(script, work, 'python')
+        self.assertEqual([f.name for f in work.iterdir()], ['policy.py'])
+        lab.stage_siblings(script, work, 'bash')
+        self.assertEqual([f.name for f in work.iterdir()], ['policy.py'])
+
     @unittest.skipUnless(os.path.exists(lab.BWRAP), 'bubblewrap required')
     def test_run_isolated_has_no_network(self):
         n = self.dir / 'n.sh'

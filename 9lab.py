@@ -743,6 +743,34 @@ def can_trace():
     return bool(shutil.which('strace')) and os.path.exists(BWRAP)
 
 
+def stage_siblings(path, workdir, lang):
+    """Copy the sibling modules a python script imports into the workdir —
+    python puts the script's own directory on sys.path, so a single-file copy
+    breaks multi-module scripts under test. Follows same-dir imports
+    transitively so staged modules see their own siblings too."""
+    if lang != 'python':
+        return
+    done = set()
+    queue = [path]
+    while queue and len(done) < 64:
+        for mod in script_commands(read_script(queue.pop(0)), 'python'):
+            if mod in done:
+                continue
+            done.add(mod)
+            src = path.parent / (mod + '.py')
+            pkg = path.parent / mod / '__init__.py'
+            if src.is_file():
+                dest = workdir / src.name
+                if dest.name != 'script' + lang_ext(lang):
+                    shutil.copyfile(src, dest)
+                queue.append(src)
+            elif pkg.is_file():
+                dest = workdir / mod
+                if not dest.exists():
+                    shutil.copytree(src.parent, dest)
+                queue.append(pkg)
+
+
 def run_isolated(path, lang, run_dir, *, trace=False, canary=False, work='bind',
                  env=None, args=(), stdin=None, timeout=RUN_TIMEOUT, monitor=None,
                  tmpfs_size='67108864'):
@@ -750,6 +778,11 @@ def run_isolated(path, lang, run_dir, *, trace=False, canary=False, work='bind',
     workdir = run_dir / 'work'
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(path, workdir / ('script' + lang_ext(lang)))
+    stage_siblings(path, workdir, lang)
+    if lang == 'python':
+        # The script is ro-bound under /tmp, so sys.path[0] misses the
+        # workdir where sibling modules were staged.
+        env = {'PYTHONPATH': '/work', **(env or {})}
     if canary:
         seed_canary(workdir)
     cmd = bwrap_args(run_dir, work=work, env=env, tmpfs_size=tmpfs_size)
@@ -1858,6 +1891,7 @@ def cmd_debug(args):
     workdir = run_dir / 'work'
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(path, workdir / ('script' + lang_ext(lang)))
+    stage_siblings(path, workdir, lang)
     if lang == 'elf':
         # copyfile drops the exec bit — restore it for direct execution
         os.chmod(workdir / 'script', 0o700)
