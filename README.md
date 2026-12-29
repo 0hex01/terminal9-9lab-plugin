@@ -15,7 +15,7 @@ available (syscall-level observation); everything else degrades cleanly.
 The preferred method of install is adding the apt repo and installing from it directly:
 
 ```sh
-# Adds the 0hex01 repo: signing key, stable + unstable sources, apt update.
+# Adds the 0hex01 repo: signing key, stable source, apt update.
 curl -fsSL https://0hex01.github.io/0hex01-apt-repo/install.sh | sudo bash
 sudo apt install terminal9-9lab-plugin
 apt search 0hex01   # find terminal9 and the plugin packages
