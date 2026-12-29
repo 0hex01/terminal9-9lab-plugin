@@ -1,5 +1,5 @@
 # terminal9-reload-on-install
-# Terminal9 9lab 1.7.1 — install the script security and testing laboratory.
+# Terminal9 9lab 1.7.2 — install the script security and testing laboratory.
 _9lab_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
 
 # Terminal9 3.1 sources its installed copy while plugin's source_file is in scope.
@@ -26,7 +26,7 @@ _9lab_write_cleanup_manifest() {
     temporary=$(mktemp "$plugin_dir/.9lab-cleanup.XXXXXX") || return 1
     {
         printf 'terminal9-plugin-cleanup-v1\n'
-        printf '# 9lab 1.7.1\n'
+        printf '# 9lab 1.7.2\n'
         printf 'file 9lab.py\n'
         printf 'file 9lab-report.so\n'
         printf 'file 9lab-eset.sha256.gz\n'
@@ -53,6 +53,8 @@ _9lab() {
         printf 'Run 9lab first to load the plugin in this pane.\n' >&2
         return 1
     fi
+    [[ $1 == help ]] ||
+        /usr/bin/sudo -p 'Terminal9: run 9lab (sudo password): ' -v || return 1
     /usr/bin/python3 -I "$_9lab_dir/9lab.py" "$@"
 }
 
