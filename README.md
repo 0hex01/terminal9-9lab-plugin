@@ -273,7 +273,7 @@ calls and generated code can change what actually runs.
 ```text
 © Michael McClure
 
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+
++-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+
 |M|I|C|H|A|E|L| |M|c|C|L|U|R|E|
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+
++-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+
 ```
