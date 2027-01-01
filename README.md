@@ -269,3 +269,11 @@ first matching lines. When sandbox observations are available, the summary also
 shows the exit result, file changes and network attempts. The same summary is
 included in the terminal, dashboard, HTML and JSON reports. Conditions, indirect
 calls and generated code can change what actually runs.
+
+```text
+© Michael McClure
+
++-+-+-+-+-+-+-+-+ +-+-+-+-+-+
+|M|I|C|H|A|E|L| |M|c|C|L|U|R|E|
++-+-+-+-+-+-+-+-+ +-+-+-+-+-+
+```
