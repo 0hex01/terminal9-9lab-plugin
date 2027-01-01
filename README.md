@@ -272,10 +272,10 @@ calls and generated code can change what actually runs.
 
 <div align="center">
 <pre>
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+
+  +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+
 © |M|I|C|H|A|E|L| |M|c|C|L|U|R|E|
   +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+
 </pre>
 </div>
 
-<div style="background-color:red;color:grey">cc ihetrsMaj oiT eoo mholrrepit p rls M auy gcsnl inCiyC0silh ch gutpMeanr a x oefrl0pl.ote1re   a.obIethd tshcue Ueictf rMtia.e irle-oowlsitnysnn  p e dboucseycniht  dLoi0he udhtrTleei IdrxwtM c0 h b 1ee</div>
+![cc ihetrsMaj oiT eoo mholrrepit p rls M auy gcsnl inCiyC0silh ch gutpMeanr a x oefrl0pl.ote1re a.obIethd tshcue Ueictf rMtia.e irle-oowlsitnysnn p e dboucseycniht dLoi0he udhtrTleei IdrxwtM c0 h b 1ee](https://img.shields.io/badge/-cc_ihetrsMaj_oiT_eoo_mholrrepit_p_rls_M_auy_gcsnl_inCiyC0silh_ch_gutpMeanr_a_x_oefrl0pl%2Eote1re_a%2EobIethd_tshcue_Ueictf_rMtia%2Ee_irle--oowlsitnysnn_p_e_dboucseycniht_dLoi0he_udhtrTleei_IdrxwtM_c0_h_b_1ee-red)
