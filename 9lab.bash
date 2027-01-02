@@ -1,5 +1,5 @@
 # terminal9-reload-on-install
-# Terminal9 9lab 1.7.12 — install the script security and testing laboratory.
+# Terminal9 9lab 1.7.15 — install the script security and testing laboratory.
 _9lab_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
 
 # Terminal9 3.1 sources its installed copy while plugin's source_file is in scope.
@@ -26,7 +26,7 @@ _9lab_write_cleanup_manifest() {
     temporary=$(mktemp "$plugin_dir/.9lab-cleanup.XXXXXX") || return 1
     {
         printf 'terminal9-plugin-cleanup-v1\n'
-        printf '# 9lab 1.7.12\n'
+        printf '# 9lab 1.7.15\n'
         printf 'file 9lab.py\n'
         printf 'file 9lab-report.so\n'
         printf 'file 9lab-eset.sha256.gz\n'
@@ -132,6 +132,19 @@ _9lab_help_section() {
 9debug() { _9lab debug "$@"; }
 9trace() { _9lab trace "$@"; }
 9report() { _9lab report "$@"; }
-9full() { _9lab full "$@"; }
+9full() {
+    # --ai hands directory scans to the 9assist plugin (Ollama triage),
+    # which calls back into 9scan for each file worth scanning.
+    if [[ " $* " == *" --ai "* ]]; then
+        local plug=${XDG_CONFIG_HOME:-$HOME/.config}/terminal9/plugins
+        if [[ -f $plug/9assist.py ]]; then
+            /usr/bin/python3 -I "$plug/9assist.py" full "$@"
+            return $?
+        fi
+        printf '9full --ai needs the 9assist plugin (plugin install 9assist).\n' >&2
+        return 1
+    fi
+    _9lab full "$@"
+}
 9test() { _9lab test "$@"; }
 9testall() { _9lab test "$@"; }

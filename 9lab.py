@@ -1,4 +1,4 @@
-"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.14.
+"""Terminal9 9lab — Script Security and Testing Laboratory, version 1.7.15.
 
 A bash-plugin engine: the 9lab.bash launcher exposes the 9* commands and each
 dispatches to a subcommand here. Static analysis is pure Python; dynamic tests
@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = '1.7.14'
+VERSION = '1.7.15'
 ROOT = Path(__file__).resolve().parent
 XDG_DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home() / '.local/share')
 DATA = XDG_DATA / 'terminal9' / '9lab'
@@ -814,6 +814,7 @@ REPORTS
   9scan <file>
   9report <file> [--gui] [--json file] [--html file]
   9full <file> [baseline] [--purpose TEXT] [--sha256 HEX]
+  9full <dir> --ai         pre-filter the tree with 9assist/Ollama, then scan
   9test <file>                     also available as 9testall
   Programs, AppImages, Debian packages and other files receive static inspection.
 
@@ -3567,7 +3568,7 @@ def install():
         for name in files:
             shutil.copyfile(ROOT / name, stage / name)
         (stage / manifest).write_text(
-            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.14\n' +
+            'terminal9-plugin-cleanup-v1\n# 9lab 1.7.15\n' +
             ''.join(f'file {n}\n' for n in files if n != '9lab.bash') + 'data 9lab\n')
         for name in [manifest, *files]:
             os.replace(stage / name, PLUGINS / name)
@@ -3733,7 +3734,7 @@ def main(argv):
         usage()
         return 0
     if argv[0] in ('-V', '--version'):
-        print('9Lab 1.7.14')
+        print('9Lab 1.7.15')
         return 0
     cmd = COMMANDS.get(argv[0])
     if not cmd:
